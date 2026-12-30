@@ -43,12 +43,15 @@ def sha256(path: Path):
     return h.hexdigest()
 
 
-def write_manifest(workdir: Path, mac: Path, status, exit_code, log: Path, notes, t0=None):
+def write_manifest(workdir: Path, mac: Path, status, exit_code, log: Path, notes, t0=None,
+                   exe=None, token=None, cmd=None):
     """写 run_manifest.json：状态必须如实，未执行就是 NOT_EXECUTED。"""
     m = {
         "run_id": f"{mac.stem}-{datetime.datetime.now():%Y%m%dT%H%M%S}",
         "status": status,
-        "mapdl_release": os.environ.get("ANSYS_EXE", "ansys222"),
+        "mapdl_exe": exe,
+        "mapdl_version_token": token,
+        "command": cmd,
         "python_version": sys.version.split()[0],
         "platform": sys.platform,
         "model_spec_sha256": sha256(workdir / "spec_used.json"),
@@ -64,6 +67,63 @@ def write_manifest(workdir: Path, mac: Path, status, exit_code, log: Path, notes
     out.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"运行清单: {out}  （status={status}）")
     return m
+
+
+RELEASE_TOKEN = re.compile(r"v(\d{3})")
+
+
+def find_mapdl(explicit=None):
+    """找 MAPDL 可执行文件。返回 (路径, 版本 token)。
+
+    顺序：显式参数/环境变量 → PATH 里的 ansys### → 常见安装目录里版本号最大的那个。
+    不猜版本号含义（v221 是哪个 Release 由 Ansys 决定），只回报原始 token。
+    """
+    if explicit:
+        cand = Path(explicit).expanduser()
+        if cand.is_file():
+            m = RELEASE_TOKEN.search(str(cand))
+            return str(cand), (f"v{m.group(1)}" if m else "unknown")
+        found = shutil.which(explicit)
+        if found:
+            m = RELEASE_TOKEN.search(found)
+            return found, (f"v{m.group(1)}" if m else "unknown")
+
+    # PATH 中的 ansys###
+    for tok in range(260, 180, -1):
+        for name in (f"ansys{tok}", f"ansys{tok}.exe", f"ANSYS{tok}.exe"):
+            found = shutil.which(name)
+            if found:
+                return found, f"v{tok}"
+
+    # 常见安装目录
+    patterns = []
+    if sys.platform.startswith("win"):
+        roots = [Path(os.environ.get("ProgramFiles", r"C:/Program Files")) / "ANSYS Inc",
+                 Path(os.environ.get("ProgramFiles(x86)", r"C:/Program Files (x86)")) / "ANSYS Inc"]
+        patterns = [r / "v*" / "ansys" / "bin" / "winx64" / "ANSYS*.exe" for r in roots]
+    elif sys.platform.startswith("linux"):
+        patterns = [Path("/ansys_inc").glob("v*/ansys/bin/ansys*"),
+                    Path("/usr/ansys_inc").glob("v*/ansys/bin/ansys*"),
+                    Path("/opt").glob("ansys_inc/v*/ansys/bin/ansys*")]
+
+    hits = []
+    for pat in patterns:
+        if isinstance(pat, Path) and "*" in str(pat):
+            import glob as _g
+            hits += [Path(h) for h in _g.glob(str(pat))]
+        else:
+            hits += [p for p in pat if p.is_file()]
+    hits = [h for h in hits if not h.name.lower().startswith(("ansysli", "ansysedt"))]
+    if not hits:
+        return None, None
+
+    def key(p):
+        m = RELEASE_TOKEN.search(str(p))
+        return (int(m.group(1)) if m else 0, p.stat().st_mtime)
+
+    best = max(hits, key=key)
+    m = RELEASE_TOKEN.search(str(best))
+    return str(best), (f"v{m.group(1)}" if m else "unknown")
 
 
 def ascii_ok(path: Path) -> bool:
@@ -103,8 +163,10 @@ def scan_log(log: Path, max_show: int = 15):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ANSYS 批处理封装")
     ap.add_argument("mac", help="APDL 宏文件（.mac/.inp）")
-    ap.add_argument("--exe", default=os.environ.get("ANSYS_EXE", "ansys222"),
-                    help="ANSYS 可执行文件（默认 ansys222，可用环境变量 ANSYS_EXE）")
+    ap.add_argument("--exe", default=os.environ.get("ANSYS_EXE"),
+                    help="MAPDL 可执行文件；不给时自动找 PATH 与常见安装目录（也可用环境变量 ANSYS_EXE）")
+    ap.add_argument("-p", "--product", default=None,
+                    help="产品许可标志，如 ane3fl；多数机构安装已在启动脚本里带好，一般不用给")
     ap.add_argument("--job", default=None, help="jobname，默认取宏文件名")
     ap.add_argument("-np", "--np", type=int, default=4, help="并行核数")
     ap.add_argument("-m", "--mem", type=int, default=4096, help="内存上限 MB")
@@ -128,20 +190,38 @@ def main(argv=None):
     job = args.job or mac.stem
     log = workdir / f"{job}.out"
 
-    cmd = [args.exe, "-b", "-m", str(args.mem), "-np", str(args.np),
-           "-j", job, "-i", mac.name, "-o", log.name]
+    exe, token = find_mapdl(args.exe)
+    missing = exe is None
+    if missing:
+        exe = "<MAPDL>"
+
+    cmd = [exe, "-b", "-m", str(args.mem), "-np", str(args.np)]
+    if args.product:
+        cmd += ["-p", args.product]
+    cmd += ["-j", job, "-i", mac.name, "-o", log.name]
 
     print("工作目录:", workdir)
+    print("MAPDL:", exe, f"({token})")
     print("命令:", " ".join(f'"{c}"' if " " in str(c) else str(c) for c in cmd))
 
     if args.dry_run:
+        if missing:
+            print("\n[注意] 本机没找到 MAPDL，上面命令里的 <MAPDL> 是占位；"
+                  "真跑前用 --exe 或环境变量 ANSYS_EXE 指定。")
         print("\n(dry-run) 未执行。去掉 --dry-run 即真正求解。")
-        write_manifest(workdir, mac, "NOT_EXECUTED", None, log, ["dry-run：命令已生成，未调用求解器"])
+        write_manifest(workdir, mac, "NOT_EXECUTED", None, log,
+                       ["dry-run：命令已生成，未调用求解器"]
+                       + (["未找到 MAPDL 可执行文件，命令中为占位符"] if missing else []),
+                       exe=None if missing else exe, token=token, cmd=cmd)
         return 0
 
-    if shutil.which(args.exe) is None and not Path(args.exe).is_file():
-        print(f"\nERROR: 找不到 ANSYS 可执行文件 '{args.exe}'。"
-              f"用 --exe 指定完整路径，或设置环境变量 ANSYS_EXE。")
+    if missing:
+        print("\nERROR: 没找到 MAPDL 可执行文件。三条路：")
+        print('  1) --exe "C:/Program Files/ANSYS Inc/v222/ansys/bin/winx64/ANSYS222.exe"')
+        print("  2) 设环境变量 ANSYS_EXE")
+        print("  3) 确认 ansys### 已在该终端的 PATH 里")
+        write_manifest(workdir, mac, "NOT_CONFIGURED", None, log,
+                       ["未找到 MAPDL 可执行文件"], exe=None, token=None, cmd=cmd)
         return 1
 
     t0 = datetime.datetime.now()
@@ -151,13 +231,14 @@ def main(argv=None):
 
     if proc.returncode != 0 or errs:
         write_manifest(workdir, mac, "FAILED", proc.returncode, log,
-                       [f"ERROR 行 {errs} 条"] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0)
+                       [f"ERROR 行 {errs} 条"] + [f"{k}: {len(v)} 处" for k, v in hits.items()],
+                       t0, exe, token, cmd)
         print("\n结论: 本次求解不能直接使用。先按 references/solution-control.md 排查，"
               "不要因为返回码 0 就认为成功。")
         return 1
     write_manifest(workdir, mac, "COMPLETED", proc.returncode, log,
                    ["日志无 ERROR；尚需支反力对账与初始条件继承核对，未做工程验证"
-                    ] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0)
+                    ] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0, exe, token, cmd)
     print("\n结论: 日志无 ERROR。下一步核对支反力/自重对账与初始条件继承，"
           "再进入后处理。")
     return 0

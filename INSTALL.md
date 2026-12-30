@@ -95,6 +95,16 @@ Claude Code 会监听技能目录，但目录名会变成斜杠命令名，**不
 
 ---
 
+## 打包分发（自己的仓库/分享）
+
+```bash
+python3 scripts/build_package.py                 # → dist/ansys-apdl-modeling-<ver>.zip + dist/manifest.json
+python3 scripts/build_package.py --verify <已安装目录>   # 逐文件比对，确认装进去的就是包里那个
+```
+
+打包是确定性的（文件排序、时间戳固定），同内容两次打包 sha256 相同，便于核对；
+`references/*.pdf` 会被排除并写进 `manifest.json` 的 `excluded`。
+
 ## 装完怎么验（三步，别跳）
 
 ```bash

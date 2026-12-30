@@ -1,5 +1,8 @@
 # ansys-apdl-modeling
 
+> v2.1.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
+
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
 
 重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、由图形推得的、经验假设的、读不出的，五类信息分开管理并逐条落台账；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
@@ -31,6 +34,10 @@ python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY
 
 # 改动脚本后：全链路回归（不需要 ANSYS）
 python3 tests/run_regression.py
+
+# 打包分发 + 安装后校验
+python3 scripts/build_package.py
+python3 scripts/build_package.py --verify ~/.claude/skills/ansys-apdl-modeling
 ```
 
 生成物：`params.mac` / `01_model.mac` / `02_static.mac` / `03_transient.mac` / `04_post.mac` / `run.mac` /
@@ -108,7 +115,8 @@ examples/           一份填完的任务书示例
 - **支持**：索/导线/绝缘子串/覆冰集中质量/按区段卸载，单跨与多跨连续索，静力 + 瞬态。
 - **未支持**：桁架/刚架/板壳/实体的自动建模（图上读不出厚度、配筋、截面尺寸，硬做等于编参数）；斜拉、横担、塔身需手改生成的宏。
 - **识图不是自动识别**：本 skill 做的是"分状态读图 + 逼人确认"，不是训练检测器做图元自动抽取。
-- 参考实现基于 ANSYS 2022R1（`ansys222`），语法向后兼容到 19.x，未在 2024R2 上验证。
+- 语法面向 2021R1 及以后（含 2022R1、2024R2）；`run_ansys.py` 自动探测本机 `ansys###`，
+  也可 `--exe` 指定。**未在任何真机上端到端跑过**（见"已知待办"）。
 
 ## 关于命令手册
 

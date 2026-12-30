@@ -104,6 +104,25 @@ def main():
     rec("R10", "lint 反例：MASS21 缺 KEYOPT(3)", r.returncode != 0,
         "已拦住" if r.returncode != 0 else "漏报：只给一个实常数的 MASS21 被判为合规")
 
+    # 打包产物结构：zip 根下就是技能目录，且带 manifest
+    import json as _json
+    import zipfile as _zip
+    dist = work / "dist"
+    r = run([PY, str(ROOT / "scripts" / "build_package.py"), "--outdir", str(dist)])
+    zips = sorted(dist.glob("*.zip")) if dist.is_dir() else []
+    if r.returncode != 0 or not zips:
+        rec("R11", "打包：zip + manifest", False, f"build_package rc={r.returncode}")
+    else:
+        names = _zip.ZipFile(zips[0]).namelist()
+        roots = {n.split("/")[0] for n in names}
+        has_root_skill = any(n.count("/") == 1 and n.endswith("/SKILL.md") for n in names)
+        man = dist / "manifest.json"
+        ok = len(roots) == 1 and has_root_skill and man.is_file() and \
+            _json.loads(man.read_text(encoding="utf-8"))["package"]["sha256"]
+        rec("R11", "打包：zip + manifest", ok,
+            f"{len(names)} 项，根目录 {sorted(roots)}，manifest 有 sha256"
+            if ok else "zip 结构或 manifest 不合规")
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)
