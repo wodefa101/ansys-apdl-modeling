@@ -1,0 +1,20 @@
+{
+  "name": "cable_static_only",
+  "geometry": {
+    "spans": [{"value": 180.0, "unit": "m", "state": "GIVEN", "source": "示例：单跨档距", "locator": "示例图"}],
+    "dx": {"value": 0.5, "unit": "m", "state": "ASSUMED", "source": "1/360 档距", "confirmed": true},
+    "sag_ratio": {"value": 0.028, "state": "ASSUMED", "source": "垂跨比 2.8%", "confirmed": true}
+  },
+  "material": {
+    "E": {"value": 7.2e10, "unit": "Pa", "state": "ASSUMED", "source": "钢芯铝绞线量级", "confirmed": true},
+    "rho": {"value": 3150.0, "unit": "kg/m3", "state": "ASSUMED", "source": "等效密度", "confirmed": true},
+    "alpha": {"value": 1.2e-5, "unit": "1/K", "state": "ASSUMED", "source": "线膨胀系数", "confirmed": true},
+    "area": {"value": 5.8e-4, "unit": "m2", "state": "ASSUMED", "source": "等效截面积", "confirmed": true}
+  },
+  "initial_tension": {
+    "method": "temperature",
+    "dT": {"value": 28.7, "unit": "K", "state": "DERIVED", "source": "由 H=wL²/(8f)=14.4 kN 反算", "confirmed": true}
+  },
+  "ice": {"enabled": {"value": false, "state": "GIVEN", "source": "纯静力对照"}},
+  "analysis": {"type": "static"}
+}

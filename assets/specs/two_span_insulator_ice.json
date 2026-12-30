@@ -1,0 +1,52 @@
+{
+  "name": "cable_2span",
+  "geometry": {
+    "spans": [
+      {"value": 235.0, "unit": "m", "state": "GIVEN", "source": "示例：G5–G6 档距", "locator": "示例图 尺寸链①"},
+      {"value": 300.0, "unit": "m", "state": "GIVEN", "source": "示例：G6–G7 档距", "locator": "示例图 尺寸链②"}
+    ],
+    "dx": {"value": 0.5, "unit": "m", "state": "ASSUMED", "source": "1/470~1/600 档距", "confirmed": true},
+    "sag": [
+      {"value": 7.0, "unit": "m", "state": "GIVEN", "source": "示例：跨中弧垂", "locator": "示例图"},
+      {"value": 11.4, "unit": "m", "state": "DERIVED", "source": "连续索同 H 同 w：f₂=f₁(L₂/L₁)²=7.0×1.63", "confirmed": true}
+    ],
+    "supports_y": [
+      {"value": 40.0, "unit": "m", "state": "ASSUMED", "source": "示例基准面", "confirmed": true},
+      {"value": 52.0, "unit": "m", "state": "GIVEN", "source": "示例：G6 塔挂点高程", "locator": "示例图 高程标注"},
+      {"value": 45.0, "unit": "m", "state": "GIVEN", "source": "示例：G7 塔挂点高程", "locator": "示例图 高程标注"}
+    ]
+  },
+  "material": {
+    "E": {"value": 6.6e10, "unit": "Pa", "state": "ASSUMED", "source": "钢芯铝绞线量级", "confirmed": true},
+    "rho": {"value": 3300.0, "unit": "kg/m3", "state": "ASSUMED", "source": "等效密度", "confirmed": true},
+    "alpha": {"value": 1.15e-5, "unit": "1/K", "state": "ASSUMED", "source": "线膨胀系数", "confirmed": true},
+    "area": {"value": 6.5e-4, "unit": "m2", "state": "ASSUMED", "source": "等效截面积", "confirmed": true},
+    "link_tension_only": {"value": false, "state": "ASSUMED", "source": "默认拉压", "confirmed": true}
+  },
+  "initial_tension": {
+    "method": "temperature",
+    "dT": {"value": 122.4, "unit": "K", "state": "DERIVED", "source": "由 H=60.4 kN 反算，α·ΔT=H/EA", "confirmed": true}
+  },
+  "insulators": [
+    {
+      "x": {"value": 235.0, "unit": "m", "state": "GIVEN", "source": "示例：G6 悬垂串", "locator": "示例图"},
+      "length": {"value": 4.0, "unit": "m", "state": "ASSUMED", "source": "500 kV 单串 I 型串长", "confirmed": true},
+      "area": {"value": 1.2e-3, "unit": "m2", "state": "ASSUMED", "source": "串等效截面积", "confirmed": true}
+    }
+  ],
+  "ice": {
+    "enabled": {"value": true, "state": "GIVEN", "source": "示例：带覆冰工况"},
+    "kg_per_m": {"value": 4.10, "unit": "kg/m", "state": "ASSUMED", "source": "等效覆冰线质量", "confirmed": true}
+  },
+  "damping": {"alpha": {"value": 0.06, "unit": "1/s", "state": "ASSUMED", "source": "ζ≈α/(4π/T_d) 反算", "confirmed": true}},
+  "analysis": {
+    "type": "transient",
+    "t_end": {"value": 3.0, "unit": "s", "state": "ASSUMED", "source": "覆盖首峰与首—二峰间隔", "confirmed": true},
+    "dt": {"value": 0.001, "unit": "s", "state": "ASSUMED", "source": "1 ms 积分步", "confirmed": true},
+    "unload": {
+      "target": "ice",
+      "x_from": {"value": 225.0, "unit": "m", "state": "ASSUMED", "source": "G6 左侧 10 m 带", "confirmed": true},
+      "x_to": {"value": 245.0, "unit": "m", "state": "ASSUMED", "source": "G6 右侧 10 m 带", "confirmed": true}
+    }
+  }
+}

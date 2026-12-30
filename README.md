@@ -1,0 +1,84 @@
+# ansys-apdl-modeling
+
+一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
+
+重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、推断的、读不出的，四类信息分开管理；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
+
+## 它解决什么
+
+手写 APDL 命令流的常见事故是"能跑通、结果错"：截面积被静默取默认值、`EKILL` 后质量没减、`OUTRES` 默认只存最后一步、初张力与几何垂度不自洽、多跨垂度比违反连续索条件。这些都不报错。本 skill 把这些判据做成脚本，在生成前、求解后各卡一遍。
+
+## 快速开始
+
+需要 Python 3.8+（无第三方依赖）。ANSYS 只在第 4、5 道门需要。
+
+```bash
+# 1 规格自检（不需要 ANSYS）
+python3 scripts/model_check.py assets/specs/single_span_ice.json
+
+# 2 生成成套宏 + 静态检查（--strict 要求每个数都标出处）
+python3 scripts/gen_apdl.py assets/specs/single_span_ice.json -o run/case1 --strict --check
+
+# 3 跑（先 --dry-run 看命令）
+python3 scripts/run_ansys.py run/case1/run.mac --dry-run
+python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192
+
+# 4 结果自检
+python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY_MID_m
+```
+
+生成物：`params.mac` / `01_model.mac` / `02_static.mac` / `03_transient.mac` / `04_post.mac` / `run.mac` / `provenance.json`。`run.mac` 是唯一入口。
+
+## 有工程图的时候
+
+不许看完图直接写 APDL。先填任务书：
+
+```bash
+cp assets/brief_template.md case1_brief.md   # 按 references/vision-extraction.md 填四张表
+python3 scripts/brief_lint.py case1_brief.md # 不通过不许写规格
+```
+
+每个量带状态：`GIVEN`（图上明确）/ `DERIVED`（由 GIVEN 算出）/ `ASSUMED`（工程推断，须确认）/ `UNKNOWN`（读不出，必须问人）。`UNKNOWN` 会让 `gen_apdl.py` 报错退出。
+
+## 六道门
+
+| # | 门 | 过关判据 |
+|---|---|---|
+| 1 | 取证 | `brief_lint` 通过，`UNKNOWN` 全转成问题 |
+| 2 | 规格 | `model_check` FAIL=0，`gen --strict` 通过 |
+| 3 | 生成 | lint 0 ERROR，人工抽看截面/约束/覆冰/卸载四段 |
+| 4 | 静力 | 竖向支反力对账 `ERR_W < 1%`，垂度差 <2% |
+| 5 | 动力 | t=0 = 静力终态，卸载质量守恒，CSV 行数=子步数 |
+| 6 | 交付 | 指标带 RAW/CALC 标记，已知问题与待验证单列 |
+
+## 目录
+
+```
+SKILL.md            指挥层：六道门、症状路由、硬纪律
+scripts/            gen_apdl / model_check / brief_lint / apdl_lint / run_ansys / csv_selfcheck
+references/         单元与截面、网格与边界、求解控制、后处理导出、索结构、错误指纹库、命令页码
+workflows/          01 图→任务书 … 06 诊断与修正
+assets/             任务书模板、交付报告模板、三份示例规格
+examples/           一份填完的任务书示例
+```
+
+## 适用范围（说清楚边界）
+
+- **支持**：索/导线/绝缘子串/覆冰集中质量/按区段卸载，单跨与多跨连续索，静力 + 瞬态。
+- **未支持**：桁架/刚架/板壳/实体的自动建模（图上读不出厚度、配筋、截面尺寸，硬做等于编参数）；斜拉、横担、塔身需手改生成的宏。
+- **识图不是自动识别**：本 skill 做的是"分状态读图 + 逼人确认"，不是训练检测器做图元自动抽取。
+- 参考实现基于 ANSYS 2022R1（`ansys222`），语法向后兼容到 19.x，未在 2024R2 上验证。
+
+## 关于命令手册
+
+`references/manual-index.md` 里有命令页码索引，配 ANSYS Command Reference（Release 12.0，1928 页，PDF 页 = 印刷页 + 8）。**手册版权归 Ansys，不随本仓库分发**；需要时把 PDF 放到 `references/ansys-command-reference-r12.pdf`（已在 `.gitignore` 中）。没有 PDF 也能用，只是查原文时要自己开手册。
+
+## 已知待办
+
+- 单元级 KEYOPT 编号、实常数顺序、`SMISC` 项号缺权威依据（Command Reference 不含这些），文档里统一标注"查 Element Reference，勿凭记忆写"。
+- 错误指纹库中标注 `COMMUNITY` 的条目需逐条复现后才可当结论。
+- 示例规格未在真 ANSYS 上端到端跑过（只过了 lint 与规格自检）。
+
+## License
+
+MIT，见 `LICENSE`。命令手册与技术文档的版权归 Ansys 及各原作者，不在本许可范围内。

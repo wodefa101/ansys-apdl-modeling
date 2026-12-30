@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""gen_apdl.py —— 由一份 JSON 规格生成整套可运行的 APDL 宏。
+
+输入：spec.json（字段见 references/spec-schema.md）
+输出：outdir/ 下
+    params.mac        参数（只改这里）
+    01_model.mac      建模：索 + 覆冰集中质量 + 悬垂串 + 约束 + 自重 + 初张力
+    02_static.mac     静力基准 + 支反力/自重对账
+    03_transient.mac  瞬态 + 按区段卸载（EKILL），仅 type=transient 时生成
+    04_post.mac       时程导出 CSV
+    run.mac           顺序 *USE 的入口
+    spec_used.json    本次实际使用的规格（留档用）
+
+规格里的每个数字都可以写成三种形式之一：
+    235.0                                  未标出处（UNMARKED，--strict 下拒绝）
+    {"value":235.0,"state":"GIVEN","source":"图1 标注","locator":"图1 尺寸链②"}
+    {"value":0.03,"state":"ASSUMED","source":"工程惯例 3%","confirmed":true}
+
+state 只允许 GIVEN / DERIVED / ASSUMED / UNKNOWN。
+UNKNOWN 一律拒绝生成（要求补资料）；ASSUMED 未 confirmed 时告警，--strict 下拒绝。
+
+用法:
+    python3 gen_apdl.py spec.json -o run/case1
+    python3 gen_apdl.py spec.json -o run/case1 --check    # 生成后自动跑 apdl_lint
+    python3 gen_apdl.py spec.json -o run/case1 --strict    # 出处不全就不生成
+"""
+import argparse
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+G = 9.80665
+
+
+class Buf:
+    """逐行累积 APDL 文本。"""
+
+    def __init__(self, header=None):
+        self.lines = []
+        if header:
+            self.lines.append(header)
+
+    def __call__(self, line=""):
+        self.lines.append(line)
+
+    def text(self):
+        return "\n".join(self.lines).rstrip() + "\n"
+
+
+STATES = ("GIVEN", "DERIVED", "ASSUMED", "UNKNOWN")
+
+
+def flatten(obj, ledger, path=""):
+    """把 {"value":..,"state":..} 展平成裸值，同时记账；裸值记为 UNMARKED。"""
+    if isinstance(obj, dict):
+        if "value" in obj and set(obj) & {"state", "source", "locator", "unit", "confirmed"}:
+            val = obj["value"]
+            state = obj.get("state")
+            if state is None:
+                state = "ASSUMED"
+            if state not in STATES:
+                raise SystemExit(f"{path}: state='{state}' 非法，只能是 {'/'.join(STATES)}")
+            ledger.append({"path": path, "state": state, "value": val,
+                           "unit": obj.get("unit", ""), "source": obj.get("source", ""),
+                           "locator": obj.get("locator", ""),
+                           "confirmed": bool(obj.get("confirmed", False))})
+            return flatten(val, ledger, path) if isinstance(val, (dict, list)) else val
+        return {k: flatten(v, ledger, f"{path}.{k}" if path else k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [flatten(v, ledger, f"{path}[{i}]") for i, v in enumerate(obj)]
+    if isinstance(obj, (int, float)):
+        ledger.append({"path": path, "state": "UNMARKED", "value": obj, "unit": "",
+                       "source": "", "locator": "", "confirmed": False})
+    return obj
+
+
+def gate_provenance(ledger, strict):
+    """出处门：UNKNOWN 拒绝；ASSUMED 未确认告警（strict 下拒绝）；UNMARKED 计数。"""
+    unknown = [r for r in ledger if r["state"] == "UNKNOWN"]
+    if unknown:
+        lines = "\n".join(f"  - {r['path']}（{r['locator'] or '图上未给出'}）" for r in unknown)
+        raise SystemExit("以下字段标记为 UNKNOWN，图上没有也推不出，必须先补资料：\n" + lines)
+    assumed = [r for r in ledger if r["state"] == "ASSUMED" and not r["confirmed"]]
+    n_assumed_all = sum(1 for r in ledger if r["state"] == "ASSUMED")
+    if strict and assumed:
+        lines = "\n".join(f"  - {r['path']} = {r['value']}  ← {r['source'] or '无出处'}" for r in assumed)
+        raise SystemExit("--strict：以下 ASSUMED 字段未确认（spec 里加 \"confirmed\": true 或补资料）：\n" + lines)
+    unmarked = [r for r in ledger if r["state"] == "UNMARKED"]
+    if strict and unmarked:
+        lines = "\n".join(f"  - {r['path']} = {r['value']}" for r in unmarked[:20])
+        raise SystemExit(f"--strict：{len(unmarked)} 个字段未标出处（写成 "
+                         '{"value":..., "state":"GIVEN|DERIVED|ASSUMED", "source":"..."}）：\n' + lines)
+    return assumed, unmarked
+
+
+def load_spec(path, ledger=None):
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    spec = flatten(raw, ledger if ledger is not None else [])
+    geo = spec.setdefault("geometry", {})
+    if "spans" not in geo:
+        geo["spans"] = [geo.get("span", 200.0)]
+    geo["spans"] = [float(s) for s in geo["spans"]]
+    geo.setdefault("dx", 0.5)
+    geo.setdefault("supports_y", [0.0] * (len(geo["spans"]) + 1))
+    if len(geo["supports_y"]) != len(geo["spans"]) + 1:
+        raise SystemExit("geometry.supports_y 的长度必须等于 spans 数 + 1")
+
+    mat = spec.setdefault("material", {})
+    for k, v in (("E", 7.0e10), ("rho", 3200.0), ("alpha", 1.2e-5), ("area", 6.0e-4), ("nu", 0.3)):
+        mat.setdefault(k, v)
+
+    sag = geo.get("sag")
+    if sag is None:
+        ratio = geo.get("sag_ratio", 0.03)
+        sag = [ratio * s for s in geo["spans"]] if isinstance(ratio, (int, float)) else list(ratio)
+    elif isinstance(sag, (int, float)):
+        sag = [float(sag)] * len(geo["spans"])
+    if len(sag) != len(geo["spans"]):
+        raise SystemExit("geometry.sag 的个数必须等于 spans 数")
+    geo["sag"] = [float(s) for s in sag]
+
+    spec.setdefault("initial_tension", {"method": "temperature", "dT": 25.0})
+    spec.setdefault("ice", {"enabled": False, "kg_per_m": 0.0})
+    spec.setdefault("insulators", [])
+    spec.setdefault("damping", {"alpha": 0.05})
+    spec.setdefault("analysis", {"type": "static"})
+    spec.setdefault("output", {"support": 1})
+    spec.setdefault("name", "apdl_case")
+    return spec
+
+
+def build_geometry(spec):
+    geo = spec["geometry"]
+    dx = float(geo["dx"])
+    spans = geo["spans"]
+    ys = [float(v) for v in geo["supports_y"]]
+    sags = geo["sag"]
+
+    nodes, elems = [], []
+    nid = eid = 0
+    x_cursor = 0.0
+    sup_ids = []
+
+    for si, L in enumerate(spans):
+        nseg = max(2, int(round(L / dx)))
+        f, y0, y1 = float(sags[si]), ys[si], ys[si + 1]
+        first_new = len(nodes)
+        for j in range(0 if si == 0 else 1, nseg + 1):
+            t = j / nseg
+            nid += 1
+            nodes.append({"id": nid, "x": x_cursor + L * t,
+                          "y": y0 + (y1 - y0) * t - 4.0 * f * t * (1.0 - t),
+                          "z": 0.0, "role": "wire"})
+        own = nodes[first_new:]
+        for a, b in zip(own, own[1:]):
+            eid += 1
+            elems.append({"id": eid, "n1": a["id"], "n2": b["id"], "etype": 1, "role": "cable"})
+        if si == 0:
+            sup_ids.append(own[0]["id"])
+        sup_ids.append(own[-1]["id"])
+        x_cursor += L
+
+    top_ids = [None] * len(sup_ids)
+    nmap = {n["id"]: n for n in nodes}
+    for it in spec.get("insulators", []) or []:
+        xt = float(it["x"])
+        lo = float(it.get("length", 3.0))
+        k = min(range(len(sup_ids)), key=lambda i: abs(nmap[sup_ids[i]]["x"] - xt))
+        wnode = nmap[sup_ids[k]]
+        if abs(wnode["x"] - xt) > max(dx * 2, 0.5):
+            raise SystemExit(f"insulators 的 x={xt} 不在任何支点附近（最近 {wnode['x']:.3f}）")
+        if top_ids[k] is not None:
+            raise SystemExit(f"同一支点 x={xt} 重复定义悬垂串")
+        nid += 1
+        nodes.append({"id": nid, "x": wnode["x"], "y": wnode["y"], "z": 0.0, "role": "top"})
+        top_ids[k] = nid
+        wnode["y"] -= lo
+        eid += 1
+        elems.append({"id": eid, "n1": nid, "n2": wnode["id"], "etype": 3, "role": "string"})
+
+    return nodes, elems, sup_ids, top_ids
+
+
+def cable_length(nodes, elems):
+    nmap = {n["id"]: n for n in nodes}
+    return sum(math.hypot(nmap[e["n2"]]["x"] - nmap[e["n1"]]["x"],
+                          nmap[e["n2"]]["y"] - nmap[e["n1"]]["y"])
+               for e in elems if e["role"] == "cable")
+
+
+def num(v):
+    return f"{v:.10g}"
+
+
+def gen(spec, outdir: Path):
+    geo, mat = spec["geometry"], spec["material"]
+    nodes, elems, sup_ids, top_ids = build_geometry(spec)
+    cable = [e for e in elems if e["role"] == "cable"]
+    string = [e for e in elems if e["role"] == "string"]
+    wire_nodes = [n for n in nodes if n["role"] == "wire"]
+    Ltot = sum(geo["spans"])
+    dx = float(geo["dx"])
+    mid_id = min(wire_nodes, key=lambda n: abs(n["x"] - Ltot / 2.0))["id"]
+
+    ice = spec["ice"]
+    ice_on = bool(ice.get("enabled")) and float(ice.get("kg_per_m", 0.0)) > 0
+    m_ice = float(ice.get("kg_per_m", 0.0))
+    w_cable = mat["rho"] * mat["area"] * cable_length(nodes, elems) * G
+    w_ice = m_ice * Ltot * G if ice_on else 0.0
+
+    ice_mass = {}
+    if ice_on:
+        ends = set(sup_ids)
+        for n in wire_nodes:
+            ice_mass[n["id"]] = m_ice * dx * (0.5 if n["id"] in ends else 1.0)
+
+    files = {}
+
+    # ---------------- params.mac ----------------
+    p = Buf("! params.mac —— 唯一需要改动的地方；01/02/03/04 由 gen_apdl.py 生成")
+    p(f"GEO_SPAN_TOT = {num(Ltot)}")
+    p(f"GEO_SPAN_NUM = {len(geo['spans'])}")
+    p(f"GEO_DX       = {num(dx)}")
+    p(f"GEO_NSEG     = {len(cable)}")
+    p(f"GEO_NNOD     = {len(wire_nodes)}")
+    p(f"NID_MID      = {mid_id}")
+    p(f"MAT_EX       = {num(mat['E'])}")
+    p(f"MAT_NU       = {num(mat['nu'])}")
+    p(f"MAT_DENS     = {num(mat['rho'])}")
+    p(f"MAT_ALPX     = {num(mat['alpha'])}")
+    p(f"GEO_AREA     = {num(mat['area'])}")
+    p(f"TMP_TREF     = {num(float(spec['initial_tension'].get('tref', 0.0)))}")
+    p(f"TMP_DT       = {num(float(spec['initial_tension'].get('dT', 0.0)))}")
+    p(f"MS_ICE_KGM   = {num(m_ice if ice_on else 0.0)}")
+    p(f"W_CABLE      = {num(w_cable)}")
+    p(f"W_ICE        = {num(w_ice)}")
+    p(f"W_TOTAL      = {num(w_cable + w_ice)}")
+    ana = spec["analysis"]
+    p(f"SOL_ALPHA    = {num(float(spec['damping'].get('alpha', 0.05)))}")
+    p(f"SOL_DT       = {num(float(ana.get('dt', 1.0e-3)))}")
+    p(f"SOL_TT       = {num(float(ana.get('t_end', 2.0)))}")
+    p("SOL_NST      = NINT(SOL_TT/SOL_DT)")
+    p(f"OUT_NODE     = {mid_id}")
+    p(f"OUT_SUP_NODE = {sup_ids[0]}")
+    p(f"OUT_SUP_LAST = {sup_ids[-1]}")
+    files["params.mac"] = p.text()
+
+    # ---------------- 01_model.mac ----------------
+    m = Buf("! 01_model.mac  建模 + 约束 + 自重 + 初张力（SI: m-kg-s-N-Pa）")
+    m("FINISH")
+    m("/CLEAR,NOSTART")
+    m(f"/FILNAME,{spec['name']},1")
+    m("/PREP7")
+    m(f"/TITLE,{spec['name']} - generated by gen_apdl - SI")
+    m("*USE,params,mac")
+    m()
+    m("! ---- 单元、截面、材料 ----")
+    m("! LINK180 的截面积必须走 SECTYPE/SECDATA 定义（v14.5 起；R,AREA 已不再作为文档接口）")
+    m("ET,1,LINK180")
+    m("SECTYPE,1,LINK")
+    m(f"SECDATA,{num(mat['area'])}")
+    if bool(mat.get('link_tension_only', False)):
+        m("SECCONTROL,,1          ! TENSKEY=1：只受拉（导线下垂碰地/松驰时必须开）")
+    m("MP,EX,1,MAT_EX")
+    m("MP,PRXY,1,MAT_NU")
+    m("MP,DENS,1,MAT_DENS")
+    m("MP,ALPX,1,MAT_ALPX")
+    if string:
+        m("ET,3,LINK180            ! 悬垂串：pin-pin 只承轴力")
+        m("SECTYPE,2,LINK")
+        m(f"SECDATA,{num(float(spec['insulators'][0].get('area', 1.0e-3)))}")
+        m("MP,EX,2,2.0E11")
+        m("MP,PRXY,2,0.3")
+        m("MP,DENS,2,7850.0")
+    if ice_mass:
+        m("ET,2,MASS21             ! 覆冰集中质量；是否含转动惯量查 Element Reference")
+    m()
+    m("! ---- 节点 ----")
+    for n in nodes:
+        m(f"N,{n['id']},{num(n['x'])},{num(n['y'])},0.0")
+    m()
+    m("! ---- 导线单元 ----")
+    for e in cable:
+        m(f"E,{e['n1']},{e['n2']}")
+    if string:
+        m()
+        m("! ---- 悬垂串单元 ----")
+        m("TYPE,3")
+        m("SECNUM,2")
+        for e in string:
+            m(f"E,{e['n1']},{e['n2']}")
+        m("TYPE,1")
+        m("SECNUM,1")
+    if ice_mass:
+        sets, order = {}, []
+        for nid_, mass in ice_mass.items():
+            key = round(mass, 9)
+            if key not in sets:
+                sets[key] = 1 + len(sets)
+                order.append((key, sets[key]))
+        m()
+        m("! ---- 覆冰质量实常数与质量单元（MASS21 仍用实常数）----")
+        for key, sid in order:
+            m(f"R,{sid},{num(key)},{num(key)},{num(key)}")
+        m("TYPE,2")
+        for nid_, mass in ice_mass.items():
+            m(f"REAL,{sets[round(mass, 9)]}")
+            m(f"E,{nid_}")
+        m("TYPE,1")
+    m()
+    m("! ---- 约束 ----")
+    for k, sid in enumerate(sup_ids):
+        if top_ids[k] is not None:
+            m(f"! 支点 {k + 1}：串顶固定，串端随导线自由")
+            for dof in ("UX", "UY", "UZ"):
+                m(f"D,{top_ids[k]},{dof},0")
+        elif k in (0, len(sup_ids) - 1):
+            m(f"! 支点 {k + 1}：耐张端，三向固定")
+            for dof in ("UX", "UY", "UZ"):
+                m(f"D,{sid},{dof},0")
+        else:
+            m(f"! 支点 {k + 1}：竖向/侧向约束（要模拟串摆动请加 insulators）")
+            m(f"D,{sid},UY,0")
+            m(f"D,{sid},UZ,0")
+    m()
+    m("! ---- 初张力（降温法）与自重 ----")
+    m("TREF,TMP_TREF")
+    m("BF,ALL,TEMP,TMP_TREF-TMP_DT")
+    m("ACEL,0,9.80665,0")
+    m()
+    m("! ---- 命名集合（卸载、后处理用）----")
+    m("ESEL,S,TYPE,,1")
+    m("CM,E_CABLE,ELEM")
+    if ice_mass:
+        m("ESEL,S,TYPE,,2")
+        m("CM,E_ICE,ELEM")
+    m("ALLSEL")
+    m()
+    m("! ---- 核对量（进 .out，事后可查）----")
+    for par in ("GEO_NSEG", "GEO_NNOD", "NID_MID", "W_CABLE", "W_ICE", "W_TOTAL"):
+        m(f"*STATUS,{par}")
+    m("ELIST,1,10,1            ! 只打前 10 个单元，避免 .out 爆掉")
+    m("FINISH")
+    m(f"SAVE,{spec['name']},db")
+    files["01_model.mac"] = m.text()
+
+    # ---------------- 02_static.mac ----------------
+    s = Buf("! 02_static.mac  静力基准 + 支反力/自重对账")
+    s("FINISH")
+    s("/CLEAR,NOSTART")
+    s(f"RESUME,{spec['name']},db        ! RESUME 会带回 .db 里的标量参数")
+    s()
+    s("/SOLU")
+    s("ANTYPE,0")
+    s("NLGEOM,ON")
+    s("SSTIF,ON")
+    s("PSTRES,ON")
+    s("NSUBST,20,200,10")
+    s("NEQIT,25")
+    s("CNVTOL,F,,0.005,2")
+    s("LNSRCH,ON")
+    s("PRED,ON,,ON")
+    s("AUTOTS,ON")
+    s("SOLVE")
+    s("FINISH")
+    s()
+    s("/POST1")
+    s("SET,LAST")
+    s("*GET,RF_X1,NODE,OUT_SUP_NODE,F,X")
+    s("*GET,UY_MID,NODE,OUT_NODE,U,Y")
+    s("! 全部约束点竖向反力逐个累加（含串顶节点）")
+    s("RF_SUMY = 0.0")
+    for sid in sorted({*sup_ids, *[t for t in top_ids if t]}):
+        s(f"*GET,RFV,NODE,{sid},F,Y")
+        s("RF_SUMY = RF_SUMY + RFV")
+    s("ERR_W = ABS(RF_SUMY-W_TOTAL)/W_TOTAL")
+    for par in ("RF_X1", "RF_SUMY", "W_TOTAL", "ERR_W", "UY_MID"):
+        s(f"*STATUS,{par}")
+    s("! 若出现位移超限/近零主元却收敛，按 references/solution-control.md 第 3 节三步核查")
+    s("FINISH")
+    s(f"SAVE,{spec['name']}_static,db")
+    files["02_static.mac"] = s.text()
+
+    # ---------------- 03_transient.mac ----------------
+    if ana.get("type", "static") == "transient":
+        un = ana.get("unload") or {}
+        tgt = un.get("target", "ice")
+        if tgt == "ice" and not ice_mass:
+            raise SystemExit("analysis.unload.target=ice 但 ice.enabled=false")
+        t = Buf("! 03_transient.mac  瞬态 + 按 X 区间卸载")
+        t("FINISH")
+        t("/CLEAR,NOSTART")
+        t(f"RESUME,{spec['name']}_static,db")
+        t()
+        t("/SOLU")
+        t("ANTYPE,4")
+        t("TRNOPT,FULL            ! 完全法：生死单元不能用模态叠加")
+        t("ALPHAD,SOL_ALPHA")
+        t()
+        t("! ---- 第 0 步：只传递静力初始条件，不开时间积分 ----")
+        t("TIME,1.0E-6")
+        t("TIMINT,OFF")
+        t("DELTIM,1.0E-6,1.0E-6,1.0E-6")
+        t("KBC,1")
+        t("SOLVE")
+        t()
+        t("! ---- t=0+ 卸载 ----")
+        t(f"UNL_X1 = {num(float(un.get('x_from', 0.0)))}")
+        t(f"UNL_X2 = {num(float(un.get('x_to', Ltot)))}")
+        t(f"CMSEL,S,{'E_ICE' if tgt == 'ice' else 'E_CABLE'}")
+        t("ESEL,R,CENT,X,UNL_X1,UNL_X2")
+        t("EKILL,ALL")
+        t("ALLSEL                  ! 必须：否则下一轮只解子集")
+        t("! 手册：被杀单元不进总质量矩阵；节点力模拟的重量不随 EKILL 消失，须手动 FDELE")
+        t()
+        t("TIMINT,ON")
+        t("DELTIM,SOL_DT,SOL_DT,SOL_DT")
+        t("AUTOTS,OFF              ! 关自动步长：输出时间轴等距")
+        t("OUTRES,ALL,ALL          ! 默认只存最后子步，必须显式给")
+        t("*DO,IS,1,SOL_NST")
+        t("  TIME,IS*SOL_DT")
+        t("  SOLVE")
+        t("*ENDDO")
+        t("FINISH")
+        t(f"SAVE,{spec['name']}_trans,db")
+        files["03_transient.mac"] = t.text()
+
+    # ---------------- 04_post.mac ----------------
+    dbname = f"{spec['name']}_trans" if ana.get("type") == "transient" else f"{spec['name']}_static"
+    q = Buf("! 04_post.mac  时程导出（字段名 <=8 字符：A8 上限）")
+    q("FINISH")
+    q("/CLEAR,NOSTART")
+    q(f"RESUME,{dbname},db")
+    q()
+    q("/POST1")
+    q("*GET,NSET_NUM,ACTIVE,0,SET,NSET")
+    q("*CFOPEN,out_time,CSV")
+    q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N'")
+    q("(A8,',',A8,',',A8)")
+    q("SET,FIRST")
+    q("*DO,II,1,NSET_NUM")
+    q("  *GET,TT,ACTIVE,0,SET,TIME")
+    q("  *GET,UYV,NODE,OUT_NODE,U,Y")
+    q("  *GET,RFV,NODE,OUT_SUP_NODE,F,X")
+    q("  *VWRITE,TT,UYV,RFV")
+    q("  (E16.8,',',E16.8,',',E16.8)")
+    q("  SET,NEXT")
+    q("*ENDDO")
+    q("*CFCLOS")
+    q("*STATUS,NSET_NUM")
+    q("FINISH")
+    files["04_post.mac"] = q.text()
+
+    files["run.mac"] = ("! run.mac  顺序入口：一条命令跑完\n"
+                        "*USE,01_model,mac\n"
+                        "*USE,02_static,mac\n"
+                        + ("*USE,03_transient,mac\n" if ana.get("type") == "transient" else "")
+                        + "*USE,04_post,mac\n")
+    files["spec_used.json"] = json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
+
+    outdir.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (outdir / name).write_text(text, encoding="utf-8")
+
+    info = dict(nodes=len(nodes), chars=len(cable), strings=len(string),
+                lumps=len(ice_mass), mid=mid_id, L=Ltot, w=w_cable + w_ice)
+    return files, info
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="由 JSON 规格生成 APDL 宏")
+    ap.add_argument("spec")
+    ap.add_argument("-o", "--outdir", required=True)
+    ap.add_argument("--check", action="store_true", help="生成后自动跑 apdl_lint")
+    ap.add_argument("--strict", action="store_true", help="出处不全（UNMARKED/未确认 ASSUMED）即拒绝生成")
+    args = ap.parse_args(argv)
+
+    ledger = []
+    spec = load_spec(args.spec, ledger)
+    assumed, unmarked = gate_provenance(ledger, args.strict)
+    out = Path(args.outdir)
+    files, info = gen(spec, out)
+    files["provenance.json"] = json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
+    (out / "provenance.json").write_text(files["provenance.json"], encoding="utf-8")
+
+    n_given = sum(1 for r in ledger if r["state"] == "GIVEN")
+    n_derived = sum(1 for r in ledger if r["state"] == "DERIVED")
+    n_conf = sum(1 for r in ledger if r["state"] == "ASSUMED" and r["confirmed"])
+    print(f"\n出处核对：GIVEN {n_given}、DERIVED {n_derived}、ASSUMED {n_conf}（已确认）"
+          f"+{len(assumed)}（未确认）、UNMARKED {len(unmarked)}（明细见 {out}/provenance.json）")
+    for r in assumed:
+        print(f"  [ASSUMED 待确认] {r['path']} = {r['value']}  ← {r['source'] or '未填出处'}")
+
+    print(f"生成到 {out}/")
+    for name in sorted(files):
+        print(f"  {name:18s} {len(files[name].splitlines()):5d} 行")
+    print(f"\n规模：节点 {info['nodes']}、导线单元 {info['chars']}、串 {info['strings']}、"
+          f"集中质量 {info['lumps']}；总长 {info['L']:.2f} m、跨中节点 {info['mid']}、总重 {info['w']:.1f} N")
+    print("\n下一步：")
+    print(f"  1) python3 apdl_lint.py {out}/*.mac")
+    print(f"  2) python3 run_ansys.py {out}/run.mac --dry-run    # 确认后再去掉 --dry-run")
+
+    if args.check:
+        lint = Path(__file__).with_name("apdl_lint.py")
+        print("\n== 自动 lint ==")
+        return subprocess.call([sys.executable, str(lint)] + sorted(str(x) for x in out.glob("*.mac")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

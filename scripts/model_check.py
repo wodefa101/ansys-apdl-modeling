@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""model_check.py —— 规格级模型自检（不需要 ANSYS，生成前就能跑）。
+
+查什么：
+    单位量级哨兵       E/rho/area/alpha 是否在工程常见区间
+    几何自洽           dx 能否整除档距、垂度是否离谱、多跨垂度比是否等于跨长比平方
+    支点高差           高差与垂度是否矛盾（会做出向上拱起的"索"）
+    初张力自洽         抛物线 H=wL²/(8f) 与温度应变 H=EAαΔT 是否同量级，并反算所需 ΔT
+    质量对账           导线自重 + 覆冰总量，覆冰占比
+    悬挂串             串位是否落在支点、串长是否超过垂度
+
+用法:
+    python3 model_check.py spec.json
+    python3 model_check.py spec.json --strict   # WARN 也算不通过
+退出码: 有 FAIL（或 --strict 下有 WARN）为 1
+"""
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+G = 9.80665
+
+E_RANGE = (1.0e9, 3.0e11)
+RHO_RANGE = (500.0, 9000.0)
+AREA_RANGE = (1.0e-6, 0.1)
+ALPHA_RANGE = (5.0e-6, 3.0e-5)
+
+
+def val(x, default=None):
+    """兼容 {"value":..} 写法。"""
+    if isinstance(x, dict):
+        return x.get("value", default)
+    return default if x is None else x
+
+
+def run(spec):
+    rows = []  # (level, item, detail)
+
+    def add(level, item, detail):
+        rows.append((level, item, detail))
+
+    geo = spec.get("geometry", {})
+    mat = spec.get("material", {})
+    spans = [float(val(s, 0)) for s in geo.get("spans", [])]
+    dx = float(val(geo.get("dx", 0.5), 0.5))
+    ys = [float(val(v, 0)) for v in geo.get("supports_y", [])] or [0.0] * (len(spans) + 1)
+    sag_raw = geo.get("sag")
+    if sag_raw is None:
+        ratio = float(val(geo.get("sag_ratio", 0.03), 0.03))
+        sags = [ratio * s for s in spans]
+    elif isinstance(sag_raw, (int, float, dict)):
+        sags = [float(val(sag_raw, 0))] * len(spans)
+    else:
+        sags = [float(val(s, 0)) for s in sag_raw]
+
+    E = float(val(mat.get("E", 7.0e10), 7.0e10))
+    rho = float(val(mat.get("rho", 3200), 3200))
+    area = float(val(mat.get("area", 6.0e-4), 6.0e-4))
+    alpha = float(val(mat.get("alpha", 1.2e-5), 1.2e-5))
+    dT = float(val(spec.get("initial_tension", {}).get("dT", 0.0), 0.0))
+    ice = spec.get("ice", {}) or {}
+    ice_on = bool(val(ice.get("enabled"), False)) and float(val(ice.get("kg_per_m", 0.0), 0.0)) > 0
+    m_ice = float(val(ice.get("kg_per_m", 0.0), 0.0)) if ice_on else 0.0
+
+    # ---------- 1 单位量级 ----------
+    for name, v, rng, unit in (("E", E, E_RANGE, "Pa"), ("rho", rho, RHO_RANGE, "kg/m3"),
+                               ("area", area, AREA_RANGE, "m2"), ("alpha", alpha, ALPHA_RANGE, "1/K")):
+        lo, hi = rng
+        if lo <= v <= hi:
+            add("PASS", f"{name} 量级", f"{v:.4g} {unit}，在 [{lo:g}, {hi:g}]")
+        else:
+            add("FAIL", f"{name} 量级", f"{v:.4g} {unit} 超出 [{lo:g}, {hi:g}]：单位混用或数值抄错")
+
+    # ---------- 2 几何 ----------
+    for i, (L, f) in enumerate(zip(spans, sags)):
+        nseg = L / dx
+        if abs(nseg - round(nseg)) > 1e-6:
+            add("WARN", f"跨{i+1} dx 不能整除", f"L={L:g}, dx={dx:g} → nseg={nseg:.3f}，节点会偏移支点")
+        else:
+            add("PASS", f"跨{i+1} 网格", f"{int(round(nseg))} 段，dx={dx:g}")
+        if f <= 0:
+            add("FAIL", f"跨{i+1} 垂度", f"{f:g} m 非正")
+        elif f > 0.1 * L:
+            add("FAIL", f"跨{i+1} 垂度", f"{f:g} m > 10% 档距 {L:g} m，量级可疑（或单位错）")
+        elif f < 0.005 * L:
+            add("WARN", f"跨{i+1} 垂度", f"{f:g} m < 0.5% 档距，索接近拉直，几何非线性会很难收敛")
+        else:
+            add("PASS", f"跨{i+1} 垂度", f"{f:g} m（{f/L*100:.1f}% 档距）")
+
+    # 多跨：w 与 H 相同 → 垂度比应等于跨长比平方
+    if len(spans) > 1:
+        base = sags[0] / spans[0] ** 2
+        bad = [(i, sags[i] / spans[i] ** 2 / base) for i in range(len(spans))]
+        worst = max(bad, key=lambda t: abs(t[1] - 1))
+        if abs(worst[1] - 1) > 0.08:
+            add("FAIL", "多跨垂度比", f"跨{worst[0]+1} 的 f/L² 是首跨的 {worst[1]:.3f} 倍；"
+                                   f"连续索同 H 同 w 时应 ≈1.000，请改 f 或改为独立索")
+        else:
+            add("PASS", "多跨垂度比", f"各跨 f/L² 偏差 ≤ {abs(worst[1]-1)*100:.1f}%，符合同 H 条件")
+
+    # 支点高差
+    if len(ys) == len(spans) + 1:
+        for i, L in enumerate(spans):
+            dy = ys[i + 1] - ys[i]
+            if abs(dy) > 2.0 * sags[i]:
+                add("FAIL", f"跨{i+1} 支点高差", f"Δy={dy:g} m 超过 2×垂度 {2*sags[i]:g} m，索可能向上拱")
+            else:
+                add("PASS", f"跨{i+1} 支点高差", f"Δy={dy:g} m")
+
+    # ---------- 3 初张力自洽 ----------
+    w = rho * area * G + m_ice * G
+    EA = E * area
+    eps = alpha * dT
+    H_temp = EA * eps
+    req = []
+    for L, f in zip(spans, sags):
+        H = w * L ** 2 / (8.0 * f) if f > 0 else float("inf")
+        req.append((H, H / EA / alpha if alpha > 0 else float("nan")))
+    Hs = [r[0] for r in req]
+    if max(Hs) / max(min(Hs), 1e-9) > 1.02:
+        add("WARN", "各跨 H 不等", "、".join(f"{h/1e3:.1f} kN" for h in Hs) +
+            "：连续索水平张力应处处相等，差异来自垂度或支点高差")
+    else:
+        add("PASS", "各跨 H", f"{Hs[0]/1e3:.1f} kN")
+    H_req = sum(Hs) / len(Hs)
+    if H_temp <= 0:
+        add("WARN", "初始张力", "dT=0，索无预应变，静力会大幅下垂（除非用 INISTATE 另给应变）")
+    else:
+        r = H_temp / H_req
+        msg = (f"给定 ΔT={dT:g} K → H={H_temp/1e3:.1f} kN；"
+               f"几何要求的 H={H_req/1e3:.1f} kN（需 ΔT≈{sum(r[1] for r in req)/len(req):.1f} K）")
+        if 0.8 <= r <= 1.25:
+            add("PASS", "初始张力自洽", msg)
+        else:
+            add("WARN", "初始张力不自洽", msg + "；静力解会偏离目标垂度，按需改 ΔT 或用 INISTATE")
+
+    # ---------- 4 质量对账 ----------
+    Larc = 0.0
+    for L, f in zip(spans, sags):
+        Larc += L * (1.0 + 8.0 / 3.0 * (f / L) ** 2)  # 抛物线弧长近似
+    m_cable = rho * area * Larc
+    m_icetot = m_ice * sum(spans)
+    add("PASS", "质量对账",
+        f"导线 {m_cable:.1f} kg（Larc≈{Larc:.1f} m）+ 覆冰 {m_icetot:.1f} kg = "
+        f"{m_cable+m_icetot:.1f} kg，总重 {(m_cable+m_icetot)*G/1e3:.2f} kN")
+    if ice_on and m_ice > 4.0 * rho * area:
+        add("WARN", "覆冰量级", f"{m_ice:g} kg/m 超过导线线质量 {rho*area:.2f} kg/m 的 4 倍，核对冰厚")
+
+    # ---------- 5 悬挂串 ----------
+    xs = [0.0]
+    for L in spans:
+        xs.append(xs[-1] + L)
+    for k, it in enumerate(spec.get("insulators", []) or []):
+        xt = float(val(it.get("x", 0.0), 0.0))
+        ln = float(val(it.get("length", 3.0), 3.0))
+        near = min(xs, key=lambda x: abs(x - xt))
+        if abs(near - xt) > 2 * dx:
+            add("FAIL", f"串{k+1} 位置", f"x={xt:g} 不在支点（最近支点 {near:g}），只允许挂在支点")
+        else:
+            add("PASS", f"串{k+1} 位置", f"x={xt:g} ≈ 支点 {near:g}")
+        span_here = min([spans[i] for i in range(len(spans)) if abs(xs[i] - near) < 1e-6] or spans)
+        if ln > 0.6 * min(sags):
+            add("WARN", f"串{k+1} 长度", f"{ln:g} m 已接近最小垂度 {min(sags):g} m，挂点几何要目视核一遍")
+        else:
+            add("PASS", f"串{k+1} 长度", f"{ln:g} m")
+    return rows
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="规格级模型自检")
+    ap.add_argument("spec")
+    ap.add_argument("--strict", action="store_true", help="WARN 也算不通过")
+    args = ap.parse_args(argv)
+
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    rows = run(spec)
+    print(f"== model_check: {args.spec} ==")
+    for level, item, detail in rows:
+        mark = {"PASS": "  ok ", "WARN": " WARN", "FAIL": " FAIL"}[level]
+        print(f"[{mark}] {item:14s} {detail}")
+    nf = sum(1 for r in rows if r[0] == "FAIL")
+    nw = sum(1 for r in rows if r[0] == "WARN")
+    print(f"\nFAIL {nf} 项，WARN {nw} 项，PASS {len(rows)-nf-nw} 项")
+    print("判读：FAIL 必须改规格；WARN 要写下接受它的理由，别默认忽略。")
+    return 1 if nf or (args.strict and nw) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

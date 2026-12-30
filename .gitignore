@@ -1,0 +1,24 @@
+# 依赖/产物
+__pycache__/
+*.pyc
+
+# 求解产物（体积大、含机器路径）
+*.db
+*.dbb
+*.rst
+*.out
+*.err
+*.log
+out_*.csv
+out/
+run/
+case*/
+
+# 厂商文档：版权归 Ansys，不入库。放到 references/ 本地自用
+references/ansys-command-reference-r12.pdf
+*.pdf
+
+# 编辑器/系统
+.DS_Store
+.idea/
+.vscode/
