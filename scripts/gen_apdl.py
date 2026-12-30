@@ -619,6 +619,9 @@ def gen(spec, outdir: Path):
         cols.append("'RF_H_N'")
         vals.append("RFH")
         fmts.append("E16.8")
+    cols.append("'RF_SY_N'")
+    vals.append("RFSY")
+    fmts.append("E16.8")
     if string:
         cols.append("'SWAY_deg'")
         vals.append("SW")
@@ -631,6 +634,11 @@ def gen(spec, outdir: Path):
     q("  *GET,TT,ACTIVE,0,SET,TIME")
     q("  *GET,UYV,NODE,OUT_NODE,U,Y")
     q("  *GET,RFV,NODE,OUT_SUP_NODE,F,X")
+    sup_all = sorted({*sup_ids, *[t_ for t_ in top_ids if t_]})
+    q("  ! 约束点竖向反力和：门 4（自重对账）与门 5（卸载质量守恒）都靠这一列")
+    for j, sid in enumerate(sup_all):
+        q(f"  *GET,RY{j+1},NODE,{sid},F,Y")
+    q("  RFSY = " + "+".join(f"RY{j+1}" for j in range(len(sup_all))))
     if is3d:
         q("  *GET,RFZ,NODE,OUT_SUP_NODE,F,Z")
         q("  RFH = RFV*OUT_SUP_COS + RFZ*OUT_SUP_SIN")

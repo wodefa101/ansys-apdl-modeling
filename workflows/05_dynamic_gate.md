@@ -6,7 +6,18 @@
 ## 步骤
 
 1. `03_transient.mac` 已含：`ANTYPE,4` + `TRNOPT,FULL` + 第 0 步只传初始条件 + 卸载 + `OUTRES,ALL,ALL` + 等步长循环。
-2. 跑完先看 CSV，再看曲线。
+2. 跑完先看 CSV，再看曲线：
+
+```bash
+python3 scripts/csv_selfcheck.py run/<case>/out_time.csv --time TIME_s \
+        --field UY_MID_m --field RF_X1_N --field RF_SY_N
+python3 scripts/check_results.py run/<case>                 # 帧数/质量守恒/垂度/NaN
+python3 scripts/post_metrics.py run/<case>/out_time.csv --alpha 0.05   # J_s/J_d/K_d/T_d/ζ/H_min
+```
+
+`post_metrics` 的口径写死在脚本里：`J_s=u_post−u_pre`、`J_d=u_max−u_post`、`K_d=J_d/J_s`、
+`T_d` 取卸载后过平衡点同向穿越间隔中位数、`ζ=α/√(α²+(4π/T_d)²)`，每个字段标 `RAW/CALC/FIT`，
+二次分析不写成"模型算出来的"。
 
 ## 判据
 

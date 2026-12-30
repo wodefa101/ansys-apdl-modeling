@@ -1,9 +1,9 @@
 ---
 name: ansys-apdl-modeling
-description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
+description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.3.0
+  version: 2.4.0
   scope: cable-and-truss-structures
 ---
 
@@ -62,14 +62,14 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 | 1 | 取证 | `brief_lint` 通过；`UNKNOWN` 全转成问题；台账无 `UNMARKED` | `workflows/01_image_to_brief.md` |
 | 2 | 规格 | `model_check` BLOCK=0；`gen --strict` 通过 | `workflows/02_brief_to_spec.md` |
 | 3 | 生成 | `spec2model` schema 通过；lint 0 ERROR；人工抽看截面/约束/覆冰/卸载四段 | `workflows/03_generate_and_lint.md` |
-| 4 | 静力 | 竖向支反力对账 ERR<1%；垂度差<2%；位移量级合理 | `workflows/04_static_gate.md` |
-| 5 | 动力 | t=0=静力终态；卸载质量守恒；CSV 行数=子步数 | `workflows/05_dynamic_gate.md` |
+| 4 | 静力 | `check_results.py` 无 BLOCK：首帧 ΣRF_Y 对 W_TOTAL−卸载冰重 <1%、垂度 <2%、job.out 无 ERROR | `workflows/04_static_gate.md` |
+| 5 | 动力 | `check_results.py` + `post_metrics.py`：帧数=NINT(t_end/dt)+1、时间等距、无 NaN、`T_d` 与首峰合理 | `workflows/05_dynamic_gate.md` |
 | 6 | 交付 | 指标带 RAW/CALC；已知问题与待验证单列；清单状态如实 | `workflows/06_diagnose_and_fix.md` |
 
 第 4 道最关键：**静力没过就上瞬态，后面动力结果都不可信。**
 
-两道机器闸门不许用嘴替代：`preflight_report.json`（`PASS`/`WARN`/`BLOCK` + check id）与
-`run_manifest.json`（`NOT_CONFIGURED`/`READY`/`RUNNING`/`COMPLETED`/`FAILED`/`TIMEOUT`/`CANCELLED`/`NOT_EXECUTED`）。
+三道机器闸门不许用嘴替代：`preflight_report.json`（`PASS`/`WARN`/`BLOCK` + check id）、
+`accept.txt`（门 4/5 逐项判据）、`run_manifest.json`（`NOT_CONFIGURED`/`READY`/`RUNNING`/`COMPLETED`/`FAILED`/`TIMEOUT`/`CANCELLED`/`NOT_EXECUTED`）。
 **返回码 0 不等于 COMPLETED。** 契约见 `runtime/`。
 
 ## 遇到问题先查
@@ -98,7 +98,7 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 | 目录 | 内容 |
 |---|---|
-| `scripts/` | 8 个 CLI：`derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `csv_selfcheck`，全 stdlib |
+| `scripts/` | 10 个 CLI：`derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `check_results` `post_metrics` `csv_selfcheck`，全 stdlib |
 | `workflows/` | 六道门逐步操作 `01…06` |
 | `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、错指纹库、视觉抽取、图纸→规格、规格字段、验证清单、手册页码 |
 | `schemas/` `runtime/` | 规范模型 JSON Schema；preflight 与 adapter 契约 |

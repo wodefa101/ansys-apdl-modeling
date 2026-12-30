@@ -11,6 +11,15 @@ python3 scripts/run_ansys.py run/<case>/run.mac -np 4 -m 8192
 ```
 
 `02_static.mac` 已内置对账：对**全部约束点**（含串顶）累加竖向支反力，与 `W_TOTAL` 比。
+`04_post.mac` 把同一个和逐帧写成 `RF_SY_N` 列，所以门 4、门 5 都能机器判：
+
+```bash
+python3 scripts/check_results.py run/<case>      # → accept.txt / accept.json，BLOCK 为 1
+```
+
+它读 `params.mac`（W_TOTAL）、`spec_used.json`（垂度、卸载质量）、`out_time.csv`（首帧 UY、RF_SY_N），
+有 `job.out` 就顺手捞 `ERR_W` 与 ERROR 计数；**没有 job.out 只降级为 WARN，不会假装看过日志**。
+注意首帧已经是卸载后，期望值要扣掉卸载冰重——这条最容易判错。
 
 ## 判据
 

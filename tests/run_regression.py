@@ -249,6 +249,80 @@ def main():
     rec("R16", "摆角输出 + *VWRITE 格式串守门", ok_sway and ok_lint,
         f"SWAY/串长参数={ok_sway}；漏分隔符被 lint 拦住={ok_lint}")
 
+    # R17 动力指标口径：合成时程（已知 T_d / J_s / J_d）必须被复现
+    fx = work / "R17"
+    fx.mkdir(parents=True, exist_ok=True)
+    T_f, S_f, u_post_f, Js_f = 2.4, 0.3, -18.0, 2.0
+    t_end_f, dt_f = 12.0, 0.001
+    rows_f = ["TIME_s,UY_MID_m,RF_X1_N,RF_SY_N"]
+    n_f = int(round(t_end_f / dt_f))
+    for i in range(n_f + 1):
+        tt = 1e-6 + i * dt_f
+        uu = u_post_f - Js_f * math.exp(-S_f * tt) * math.cos(2 * math.pi * tt / T_f)
+        rows_f.append(f"{tt:.7g},{uu:.7g},{-85781.0:.7g},76000")
+    (fx / "out_time.csv").write_text("\n".join(rows_f) + "\n", encoding="utf-8")
+    r = run([PY, str(ROOT / "scripts" / "post_metrics.py"), str(fx / "out_time.csv"),
+             "--alpha", "0.05"])
+    mf = fx / "out_time_metrics.json"
+    if r.returncode != 0 or not mf.is_file():
+        rec("R17", "动力指标（J_s/J_d/K_d/T_d/ζ）", False, f"post_metrics rc={r.returncode}")
+    else:
+        m17 = json.loads(mf.read_text(encoding="utf-8"))
+        Js_hat, Jd_hat = m17["J_s"]["v"], m17["J_d"]["v"]
+        Kd_hat, Td_hat = m17["K_d"]["v"], m17["T_d"]["v"]
+        Kd_true = math.exp(-S_f * T_f / 2)
+        zeta_true = 0.05 / math.sqrt(0.05 ** 2 + (4 * math.pi / T_f) ** 2)
+        ok17 = (abs(Js_hat - Js_f) / Js_f < 0.02 and abs(Kd_hat - Kd_true) / Kd_true < 0.05
+                and abs(Td_hat - T_f) / T_f < 0.02
+                and abs(m17["zeta"]["v"] - zeta_true) / zeta_true < 0.03)
+        rec("R17", "动力指标（J_s/J_d/K_d/T_d/ζ）", ok17,
+            f"J_s={Js_hat:.3f}/{Js_f:.3f} m、K_d={Kd_hat:.3f}/{Kd_true:.3f}、"
+            f"T_d={Td_hat:.3f}/{T_f:.3f} s、ζ={m17['zeta']['v']:.5f}/{zeta_true:.5f}")
+
+    # R18 门 4/门 5 机器判据：一致数据 PASS，质量对不上必须 BLOCK
+    def make_case(dirpath, w_total, w_unl, sag, t_end=0.2, dt=0.001):
+        dirpath.mkdir(parents=True, exist_ok=True)
+        (dirpath / "params.mac").write_text(
+            f"W_CABLE      = {w_total - w_unl}\nW_TOTAL      = {w_total}\n", encoding="utf-8")
+        spec = {"geometry": {"spans": [{"value": 100.0}], "sag": [{"value": sag}]},
+                "ice": {"enabled": True, "kg_per_m": {"value": 2.0}},
+                "analysis": {"type": "transient", "t_end": t_end, "dt": dt,
+                             "unload": {"target": "ice", "s_from": {"value": 40.0},
+                                        "s_to": {"value": 60.0}}}}
+        (dirpath / "spec_used.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+        rows = ["TIME_s,UY_MID_m,RF_X1_N,RF_SY_N"]
+        n = int(round(t_end / dt))
+        for i in range(n + 1):
+            tt = 1e-6 + i * dt
+            uu = -sag + 0.2 * math.exp(-2.0 * tt) * (1 - math.cos(20 * tt))
+            rows.append(f"{tt:.7g},{uu:.7g},{-80000:.7g},{w_total - w_unl:.7g}")
+        (dirpath / "out_time.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        # 顺带造一份最小 job.out：无 ERROR、带卸载前静力残差
+        (dirpath / "job.out").write_text(
+            " ***** ANSYS SOLUTION *****\n SOLVE\n"
+            " PARAMETER STATUS-  (  4 PARAMETERS DEFINED)\n"
+            "      RF_SUMY          -4.6077000E+03   SCALAR\n"
+            "      ERR_W            2.30000E-03      SCALAR\n", encoding="utf-8")
+
+    ok_case = work / "R18_ok"
+    bad_case = work / "R18_bad"
+    make_case(ok_case, w_total=5000.0, w_unl=40 * 9.80665, sag=5.0)
+    make_case(bad_case, 5000.0, 40 * 9.80665, sag=5.0)
+    # 把 bad 的 ΣRF_Y 改成只扣掉一半冰重
+    txt = (bad_case / "out_time.csv").read_text(encoding="utf-8").splitlines()
+    half = f"{5000.0 - 0.5 * 40 * 9.80665:.7g}"
+    (bad_case / "out_time.csv").write_text(
+        "\n".join([txt[0]] + [ln.rsplit(",", 1)[0] + "," + half for ln in txt[1:]]) + "\n",
+        encoding="utf-8")
+    r_ok = run([PY, str(ROOT / "scripts" / "check_results.py"), str(ok_case)])
+    r_bad = run([PY, str(ROOT / "scripts" / "check_results.py"), str(bad_case)])
+    st_ok = json.loads((ok_case / "accept.json").read_text(encoding="utf-8"))["status"]
+    st_bad = json.loads((bad_case / "accept.json").read_text(encoding="utf-8"))["status"]
+    rec("R18", "门4/门5 判据（质量对账）", st_ok == "PASS" and st_bad == "BLOCK"
+        and r_ok.returncode == 0 and r_bad.returncode == 1
+        and (ok_case / "accept.txt").is_file(),
+        f"一致数据 {st_ok}（rc={r_ok.returncode}）、冰重只扣一半 {st_bad}（rc={r_bad.returncode}）")
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)

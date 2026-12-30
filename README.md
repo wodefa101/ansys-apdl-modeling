@@ -1,6 +1,6 @@
 # ansys-apdl-modeling
 
-> v2.3.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.4.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill（索体系，平面或空间折线线路）：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
@@ -31,6 +31,12 @@ python3 scripts/spec2model.py assets/specs/single_span_ice.json -o run/case1 --v
 # 3 跑（先 --dry-run 看命令）
 python3 scripts/run_ansys.py run/case1/run.mac --dry-run
 python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192
+
+# 4 门 4/门 5 机器判据（首帧质量对账、帧数、垂度、NaN）→ accept.txt
+python3 scripts/check_results.py run/case1
+
+# 5 动力特征指标（J_s/J_d/K_d/T_d/ζ/H_min，逐项标 RAW/CALC/FIT）
+python3 scripts/post_metrics.py run/case1/out_time.csv --alpha 0.05
 
 # 4 结果自检
 python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY_MID_m
