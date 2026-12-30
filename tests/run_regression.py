@@ -97,6 +97,13 @@ def main():
     case("R06", "瞬态卸载（同 R04，含 03_transient）", "single_span_ice.json", work)
     case("R08", "多跨 + 绝缘子串拓扑（235+300 m）", "two_span_insulator_ice.json", work)
 
+    # lint 反例：MASS21 缺 KEYOPT(3) 必须被拦下
+    bad = work / "bad_mass21.mac"
+    bad.write_text("PREP7\nET,2,MASS21\nR,1,10\nTYPE,2\nREAL,1\nE,1\n", encoding="utf-8")
+    r = run([PY, str(ROOT / "scripts" / "apdl_lint.py"), str(bad)])
+    rec("R10", "lint 反例：MASS21 缺 KEYOPT(3)", r.returncode != 0,
+        "已拦住" if r.returncode != 0 else "漏报：只给一个实常数的 MASS21 被判为合规")
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)

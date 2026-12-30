@@ -52,6 +52,9 @@ def check_parens(code: str) -> bool:
     return depth == 0
 
 
+MASS21_RC = {0: 6, 2: 1, 3: 2, 4: 1}   # KEYOPT(3) → 实常数个数（Element Reference 18.2）
+
+
 def lint(path: Path):
     issues = []  # (line, level, msg)
 
@@ -79,6 +82,8 @@ def lint(path: Path):
     cf_open = 0
     saw_transient = False
     saw_link180 = False
+    mass21_types, mass21_k3, r_counts, type_at_real, real_uses = {}, {}, {}, {}, []
+    cur_type = None
     saw_sectype = False
     saw_outres = False
     saw_kbc0 = False
@@ -154,6 +159,24 @@ def lint(path: Path):
             issues.append((idx, "ERROR",
                            "LINK180 的截面积要用 SECTYPE,LINK + SECDATA 定义；"
                            "R,AREA 自 v14.5 起不再是文档接口，面积可能静默取默认值"))
+        mm21 = re.match(r"^\s*ET\s*,\s*(\d+)\s*,\s*MASS21\b", cu, re.I)
+        if mm21:
+            mass21_types[int(mm21.group(1))] = idx
+        mk3 = re.match(r"^\s*KEYOPT\s*,\s*(\d+)\s*,\s*3\s*,\s*(-?\d+)", cu, re.I)
+        if mk3:
+            mass21_k3[int(mk3.group(1))] = int(mk3.group(2))
+        mt = re.match(r"^\s*TYPE\s*,\s*(\d+)", cu, re.I)
+        if mt:
+            cur_type = int(mt.group(1))
+        mr = re.match(r"^\s*R\s*,\s*(\d+)\s*,(.*)$", cu, re.I)
+        if mr:
+            fields = [f for f in mr.group(2).split(",") if f.strip()]
+            r_counts[int(mr.group(1))] = len(fields)
+        mreal = re.match(r"^\s*REAL\s*,\s*(\d+)", cu, re.I)
+        if mreal:
+            setid = int(mreal.group(1))
+            real_uses.append((idx, setid))
+            type_at_real[setid] = cur_type
         if re.match(r"^\s*ESTIF\s*,\s*0(\.0*)?\s*$", cu, re.I):
             issues.append((idx, "ERROR", "ESTIF,0 会让被杀单元完全失去刚度，孤立节点处触发近零主元；保持默认值"))
         if re.match(r"^\s*RESUME\b", cu, re.I):
@@ -188,6 +211,29 @@ def lint(path: Path):
                         issues.append((idx, "ERROR",
                                        f"字符串字段 {m.group(0)} 超过 A8：手册限定字符段最长 "
                                        f"8 个字符，表头会被截断/错位"))
+
+    # MASS21：KEYOPT(3) 与实常数个数必须配套，否则质量只落到部分方向
+    if mass21_types:
+        for tid, where in mass21_types.items():
+            k3 = mass21_k3.get(tid)
+            if k3 is None:
+                issues.append((where, "ERROR",
+                               f"ET,{tid},MASS21 后没有 KEYOPT,{tid},3,<v>：默认 KEYOPT(3)=0 需要 6 个实常数"
+                               f"（MASSX,MASSY,MASSZ,IXX,IYY,IZZ）。若只写 R,{tid},m，"
+                               f"质量只等于 MASSX，另两向与转动惯量为 0；平面/三维索模型一般取 KEYOPT(3)=2"))
+            elif k3 not in MASS21_RC:
+                issues.append((where, "ERROR", f"KEYOPT(3)={k3} 不是 MASS21 的合法值（0/2/3/4）"))
+    for idx, setid in real_uses:
+        tid = type_at_real.get(setid)
+        if tid not in mass21_types:
+            continue
+        k3 = mass21_k3.get(tid, 0)
+        need = MASS21_RC.get(k3, 0)
+        got = r_counts.get(setid, 0)
+        if got != need:
+            issues.append((idx, "ERROR",
+                           f"MASS21（TYPE {tid}, KEYOPT(3)={k3}）应有 {need} 个实常数，"
+                           f"R,{setid} 给了 {got} 个；个数不符时缺失项按 0 处理"))
 
     if depth_do > 0:
         issues.append((len(lines), "ERROR", f"*DO 与 *ENDDO 不配对，缺 {depth_do} 个 *ENDDO"))

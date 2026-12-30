@@ -25,7 +25,8 @@ SECNUM,1               ! 单元引用截面，漏了会静默用默认截面
 
 - **不要用 `R,1,AREA` 给 LINK180 定面积**。v14.5 起该单元的输入是 `SECTYPE`/`SECDATA`（Element Reference, LINK180 Input Data 原文："the cross-sectional area (A) input via the SECTYPE and SECDATA commands"），`R,AREA` 已不是文档接口；即使旧输入文件仍能跑，面积取值也不可依赖 `R` 的写法。`apdl_lint.py` 对"LINK180 + R, 且文件内无 SECTYPE"直接报 ERROR。
 - 只受拉/只受压是 `SECCONTROL` 的 **VAL2=TENSKEY**（0 拉压、1 只拉、-1 只压），不是 KEYOPT。这条是 v17 起从 KEYOPT 迁到 `SECCONTROL` 的，老资料里"KEYOPT 开 tension-only"的写法会失效且不报错。
-- 只受拉的代价：需要非线性迭代，且必须 `NLGEOM,ON`（帮助明确"large-deflection effects must be activated"）。若小变形但开了别的非线性（接触），力仍按小变形算，大转动下结果失真。
+- 只受拉的代价：**必须非线性迭代**（帮助原文："To simulate the tension-/compression-only options, a nonlinear iterative solution approach is necessary"），一次线性静力解不出来。`NLGEOM,ON` 时自动含应力刚化；`NLGEOM,OFF` 时索的几何非线性不会体现，大转动下垂度与张力失真。
+- 该单元 Input Summary 里**没有 Real Constants 栏**（18.2）：面积只能走 `SECTYPE`/`SECDATA`，附加质量走 `SECCONTROL` 的 ADDMAS。KEYOPT(2)=0 默认按体积不变缩放截面、=1 截面刚性（仅 `NLGEOM,ON` 时有效）。逐条出处见 `references/element-reference-verified.md`。
 - 面积单位随单位制：SI 为 m²，mm-t-s 为 mm²。`AREA=1` 不是"单位面积"，是 1 m²，量级错误会导致巨大自重（若用 `ACEL` 计重）。
 - 启用 tension-only 前必须确认初始状态全部受拉；若存在松弛段，首批迭代就出现零刚度，表现为近零主元或位移爆掉。
 - 悬垂绝缘子串用单根 LINK180 时，**串自重不会自动出现**（除非给 `SECDATA` 的材料密度并在求解里加 `ACEL`，或用 `SECCONTROL` 的 ADDMAS），要单独核。
@@ -48,12 +49,22 @@ SECOFFSET,CENT
 
 ```apdl
 ET,3,MASS21
-KEYOPT,3,<n>,<v>       ! 选"含转动惯量"的选项；具体编号以 Element Reference 为准
-R,3,MX,MY,MZ,IXX,IYY,IZZ
+KEYOPT,3,3,2           ! 3-D、不含转动惯量：自由度 UX/UY/UZ，实常数只有 MASS
+R,3,MASS_ICE           ! 只有一个值，单位 kg（Force·Time²/Length）
 ```
 
-- 含转动惯量时实常数是 **6 个**（3 个质量 + 3 个惯量），不含时只有 3 个。个数给错，后面的实常数会串到别的单元上，且不报错。
-- 还有 2-D/3-D 之分；3-D 模型误用 2-D 选项会丢掉一个方向的质量。具体 KEYOPT 编号查 Element Reference。
+实常数个数**由 KEYOPT(3) 决定**（Element Reference 18.2 原文）：
+
+| KEYOPT(3) | 含义 | 自由度 | 实常数 |
+|---|---|---|---|
+| 0（默认） | 3-D 含转动惯量 | UX…ROTZ（6） | MASSX, MASSY, MASSZ, IXX, IYY, IZZ |
+| 2 | 3-D 不含转动惯量 | UX, UY, UZ | MASS（1） |
+| 3 | 2-D 含转动惯量 | UX, UY, ROTZ | MASS, IZZ（2） |
+| 4 | 2-D 不含转动惯量 | UX, UY | MASS（1） |
+
+- **不写 KEYOPT(3) 就是 0，需要 6 个实常数。**只写 `R,3,m` 时 MASSX=m、MASSY=MASSZ=0、惯量全 0，质量只在一个方向生效且不报错——这是最隐蔽的一类"结果偏小"。`apdl_lint.py` 对"缺 KEYOPT(3)"和"实常数个数不符"都判 ERROR。
+- 2-D 选项（3/4）会丢掉 UZ 自由度；三维模型给索节点加质量时不要用。
+- KEYOPT(1)=1 时可改成"体积 + 密度"形式（配 `DENS`），便于 `/ESHAPE` 显示；KEYOPT(2) 只影响单元坐标系初始取全局还是节点系。
 - 质量单元挂在索节点上时会有附加转动惯量，对细长杆的摆动周期有影响；只关心平动时用不含转动惯量的选项并说明。
 - 用 MASS21 叠加覆冰/金具质量时，务必单独核一次"模型总质量 = 结构自重 + 附加质量"，这是最容易漏的一项。
 

@@ -288,7 +288,10 @@ def gen(spec, outdir: Path):
         m("MP,PRXY,2,0.3")
         m("MP,DENS,2,7850.0")
     if ice_mass:
-        m("ET,2,MASS21             ! 覆冰集中质量；是否含转动惯量查 Element Reference")
+        m("ET,2,MASS21             ! 覆冰集中质量：3-D、无转动惯量")
+        m("KEYOPT,2,3,2            ! KEYOPT(3)=2：自由度仅 UX/UY/UZ，实常数只有 MASS")
+        m("!   不写这一行时 KEYOPT(3) 默认 0（含 ROTX/ROTY/ROTZ 与 IXX/IYY/IZZ），"
+          "R,1,m 只等于 MASSX，另两向与转动惯量为 0")
     m()
     m("! ---- 节点 ----")
     for n in nodes:
@@ -314,9 +317,9 @@ def gen(spec, outdir: Path):
                 sets[key] = 1 + len(sets)
                 order.append((key, sets[key]))
         m()
-        m("! ---- 覆冰质量实常数与质量单元（MASS21 仍用实常数）----")
+        m("! ---- 覆冰质量实常数与质量单元（MASS21 用实常数，KEYOPT(3)=2 时只有一个 MASS）----")
         for key, sid in order:
-            m(f"R,{sid},{num(key)},{num(key)},{num(key)}")
+            m(f"R,{sid},{num(key)}")
         m("TYPE,2")
         for nid_, mass in ice_mass.items():
             m(f"REAL,{sets[round(mass, 9)]}")

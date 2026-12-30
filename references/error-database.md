@@ -21,6 +21,7 @@
 | 索的刚度/自重明显不对（模型"太硬"） | LINK180 面积未生效：只写了 `R,AREA` | `ELIST` 的 `AREA` 列，或 `*GET,A,SECP,<mat>,PROP,AREA` | 改 `SECTYPE,LINK`+`SECDATA`+`SECNUM` | 靠调 E 把结果"掰"回来 | MANUAL |
 | `tension-only` 不生效 | 写成 KEYOPT；v17 起改为 `SECCONTROL` 的 TENSKEY | 看是否写了 `SECCONTROL,,1` | 改 `SECCONTROL`；确认 `NLGEOM,ON` | 手动杀单元模拟松弛 | MANUAL |
 | 单元用了默认截面（尺寸/惯性矩全错） | 有 `SECTYPE` 但漏 `SECNUM` | 搜 `SECNUM` | 补 `SECNUM` | — | MANUAL |
+| 覆冰/集中质量只在一个方向起作用（重力响应偏小、动力频率偏高） | MASS21 未写 `KEYOPT(3)`，默认 0 要 6 个实常数，只给了 `R,1,m` → 只有 MASSX=m | 搜 `KEYOPT,<tid>,3,`；`ELIST`/质量摘要核总质量；数 `R,` 的字段个数 | 平面或三维索模型加 `KEYOPT,<tid>,3,2`（3 自由度、实常数只有 MASS）后再 `R,1,m` | 靠加大密度/重力"补回来" | MANUAL（Element Reference 18.2） |
 | 梁-索连接处出现"假铰"或异常转动 | 梁 6 自由度、索 3 自由度直接共节点 | 看连接节点 | 用约束方程/刚性区耦合转动 | 改用梁模拟索 | MANUAL |
 
 ## 3 生死单元类

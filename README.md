@@ -116,7 +116,7 @@ examples/           一份填完的任务书示例
 
 ## 已知待办
 
-- 单元级 KEYOPT 编号、实常数顺序、`SMISC` 项号缺权威依据（Command Reference 不含这些），文档里统一标注"查 Element Reference，勿凭记忆写"。
+- 单元级事实：LINK180、MASS21、SECCONTROL(LINK) 已逐条抄 Element Reference 18.2 原文并落成 `references/element-reference-verified.md`（带 URL 与核对日期）；BEAM188、COMBIN14、SHELL181、SOLID185 及 LINK180 以外的 SMISC 项号仍未核对，文档里标注"查 Element Reference"。2022R1 与 18.2 的差异未逐条复核。
 - 错误指纹库中标注 `COMMUNITY` 的条目需逐条复现后才可当结论。
 - 示例规格未在真 ANSYS 上端到端跑过（只过了 lint、规格自检与 schema 校验）。
 - 生成器模板内置抛物线找形与"耐张端三向固定 / 中间支点有串只固定串顶"约定，与别的工程习惯不同的要手改。

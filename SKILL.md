@@ -79,7 +79,9 @@ python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY
 
 - **路径纯 ASCII 无空格**。中文路径在 2022R1 及更早版本静默失败。
 - **单位制全套统一**：SI（m-kg-s-N-Pa）或 mm-t-s（密度 7.85e-9），密度与 `ACEL` 必须配套。
-- **LINK180 的截面积用 `SECTYPE,LINK`+`SECDATA`+`SECNUM`**，不要 `R,AREA`；"只受拉"是 `SECCONTROL,,1`，不是 KEYOPT。两处写错都不报错、只错结果。
+- **LINK180 的截面积用 `SECTYPE,LINK`+`SECDATA`+`SECNUM`**，不要 `R,AREA`；"只受拉"是 `SECCONTROL,,1`（VAL2=TENSKEY），不是 KEYOPT。两处写错都不报错、只错结果。
+- **`MASS21` 必须显式给 `KEYOPT,<tid>,3,2`**：默认 0 要 6 个实常数，只写 `R,1,m` 等于质量只在 X 向。`apdl_lint.py` 会拦。
+- 单元级 KEYOPT / 实常数顺序 / SMISC 项号**只许抄 `references/element-reference-verified.md`**；表里没有的写"查 Element Reference"，不许凭记忆填。
 - **参数不用单字母**（`I/N/E/L/P/X`）；`*DO` 的增量必须是整数。
 - **瞬态必须 `OUTRES,ALL,ALL`**：静力/瞬态默认只存最后子步。
 - **`EKILL` 同时移出刚度、载荷、质量**：重量若用节点力施加须手动 `FDELE`；用 `MASS21` 须一并杀质量单元。
@@ -122,6 +124,7 @@ python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY
 | `references/error-database.md` | 症状 → 指纹 → 成因 → 先查 → 允许/禁止修法 |
 | `references/modeling-conventions.md` | 单位制、命名、宏骨架、批处理、静默失败表 |
 | `references/element-and-section.md` | 单元选型、截面实常数、初应力三条路线 |
+| `references/element-reference-verified.md` | 已逐条抄原文的单元事实（LINK180/MASS21/SECCONTROL），带出处与版本；未核对的单列 |
 | `references/mesh-bc-loads.md` | 节点生成 vs 网格划分、约束耦合、加载对账 |
 | `references/solution-control.md` | 静力/瞬态设置、收敛排查、生死单元、求解器资源 |
 | `references/postprocess-export.md` | POST1/POST26 取量、`*VWRITE` 导 CSV、符号口径 |
