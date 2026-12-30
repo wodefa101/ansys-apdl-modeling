@@ -1,0 +1,256 @@
+{
+  "name": "cable_2span_staged",
+  "geometry": {
+    "spans": [
+      {
+        "value": 235.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：G5–G6 档距（同 two_span_insulator_ice）"
+      },
+      {
+        "value": 300.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：G6–G7 档距"
+      }
+    ],
+    "dx": {
+      "value": 0.5,
+      "unit": "m",
+      "state": "ASSUMED",
+      "source": "1/470~1/600 档距",
+      "confirmed": true
+    },
+    "sag": [
+      {
+        "value": 7.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：跨中弧垂"
+      },
+      {
+        "value": 11.4,
+        "unit": "m",
+        "state": "DERIVED",
+        "source": "连续索同 H 同 w：f₂=f₁(L₂/L₁)²",
+        "confirmed": true
+      }
+    ],
+    "supports_y": [
+      {
+        "value": 40.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "示例基准面",
+        "confirmed": true
+      },
+      {
+        "value": 52.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：G6 塔挂点高程"
+      },
+      {
+        "value": 45.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：G7 塔挂点高程"
+      }
+    ],
+    "bearings": [
+      {
+        "value": 0.0,
+        "unit": "deg",
+        "state": "GIVEN",
+        "source": "示例：直线段"
+      },
+      {
+        "value": 18.0,
+        "unit": "deg",
+        "state": "GIVEN",
+        "source": "示例：G6 转角 18°"
+      }
+    ]
+  },
+  "material": {
+    "E": {
+      "value": 66000000000.0,
+      "unit": "Pa",
+      "state": "ASSUMED",
+      "source": "钢芯铝绞线量级",
+      "confirmed": true
+    },
+    "rho": {
+      "value": 3300.0,
+      "unit": "kg/m3",
+      "state": "ASSUMED",
+      "source": "等效密度",
+      "confirmed": true
+    },
+    "alpha": {
+      "value": 1.15e-05,
+      "unit": "1/K",
+      "state": "ASSUMED",
+      "source": "线膨胀系数",
+      "confirmed": true
+    },
+    "area": {
+      "value": 0.00065,
+      "unit": "m2",
+      "state": "ASSUMED",
+      "source": "等效截面积",
+      "confirmed": true
+    }
+  },
+  "initial_tension": {
+    "method": "temperature",
+    "dT": {
+      "value": 122.4,
+      "unit": "K",
+      "state": "DERIVED",
+      "source": "由 H=60.4 kN 反算，α·ΔT=H/EA",
+      "confirmed": true
+    }
+  },
+  "insulators": [
+    {
+      "support": {
+        "value": 1,
+        "state": "GIVEN",
+        "source": "挂在 G6"
+      },
+      "length": {
+        "value": 4.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "500 kV 单串 I 型串长",
+        "confirmed": true
+      },
+      "area": {
+        "value": 0.0012,
+        "unit": "m2",
+        "state": "ASSUMED",
+        "source": "串等效截面积",
+        "confirmed": true
+      }
+    }
+  ],
+  "ice": {
+    "enabled": {
+      "value": true,
+      "state": "GIVEN",
+      "source": "示例：带覆冰工况"
+    },
+    "kg_per_m": {
+      "value": 4.1,
+      "unit": "kg/m",
+      "state": "ASSUMED",
+      "source": "等效覆冰线质量",
+      "confirmed": true
+    }
+  },
+  "damping": {
+    "alpha": {
+      "value": 0.06,
+      "unit": "1/s",
+      "state": "ASSUMED",
+      "source": "ζ≈α/(4π/T_d) 反算",
+      "confirmed": true
+    }
+  },
+  "analysis": {
+    "type": "transient",
+    "t_end": {
+      "value": 4.0,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "覆盖三段释放后的响应",
+      "confirmed": true
+    },
+    "dt": {
+      "value": 0.001,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "1 ms 积分步",
+      "confirmed": true
+    },
+    "unload": {
+      "target": "ice",
+      "stages": [
+        {
+          "t": {
+            "value": 0.0,
+            "unit": "s",
+            "state": "ASSUMED",
+            "source": "首批时刻：t=0 随静力终态释放",
+            "confirmed": true
+          },
+          "s_from": {
+            "value": 225.0,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "G6 左侧 10 m 带",
+            "confirmed": true
+          },
+          "s_to": {
+            "value": 245.0,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "G6 右侧 10 m 带",
+            "confirmed": true
+          },
+          "note": "首批：G6 附近 20 m（人工假定时刻，不接判据）"
+        },
+        {
+          "t": {
+            "value": 1.2,
+            "unit": "s",
+            "state": "ASSUMED",
+            "source": "人工假定的第二批时刻，取首批首峰之后",
+            "confirmed": true
+          },
+          "s_from": {
+            "value": 245.5,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "紧接首批向大号侧布 15 m",
+            "confirmed": true
+          },
+          "s_to": {
+            "value": 260.5,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "同上",
+            "confirmed": true
+          },
+          "note": "第二批：向大号侧延伸 15 m"
+        },
+        {
+          "t": {
+            "value": 2.4,
+            "unit": "s",
+            "state": "ASSUMED",
+            "source": "人工假定",
+            "confirmed": true
+          },
+          "s_from": {
+            "value": 210.0,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "向小号侧 15 m",
+            "confirmed": true
+          },
+          "s_to": {
+            "value": 224.5,
+            "unit": "m",
+            "state": "ASSUMED",
+            "source": "同上",
+            "confirmed": true
+          },
+          "note": "第三批：向小号侧反向 15 m"
+        }
+      ]
+    }
+  }
+}

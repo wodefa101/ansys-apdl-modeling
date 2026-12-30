@@ -81,6 +81,8 @@ def flatten(obj, ledger, path=""):
         return {k: flatten(v, ledger, f"{path}.{k}" if path else k) for k, v in obj.items()}
     if isinstance(obj, list):
         return [flatten(v, ledger, f"{path}[{i}]") for i, v in enumerate(obj)]
+    if isinstance(obj, bool):          # bool 是 int 的子类，别当数值记账
+        return obj
     if isinstance(obj, (int, float)):
         ledger.append({"path": path, "state": "UNMARKED", "value": obj, "unit": "",
                        "source": "", "locator": "", "confidence": "not_applicable",
@@ -302,6 +304,11 @@ def gen(spec, outdir: Path):
         b0 = math.radians(bears[0])
         p(f"OUT_SUP_COS  = {num(math.cos(b0))}   ! 首档方位角 {bears[0]:g}°：端部反力投影到档向")
         p(f"OUT_SUP_SIN  = {num(math.sin(b0))}")
+    if string:
+        st = string[0]
+        p(f"OUT_ST_TOP   = {st['n1']}          ! 首个悬垂串：串顶固定节点")
+        p(f"OUT_ST_END   = {st['n2']}          ! 同一串的线夹节点")
+        p(f"OUT_ST_LEN   = {num(float(spec['insulators'][0].get('length', 3.0)) if not isinstance(spec['insulators'][0].get('length', 3.0), dict) else float(spec['insulators'][0]['length']['value']))}   ! 串长 m")
     files["params.mac"] = p.text()
 
     # ---------------- 01_model.mac ----------------
@@ -447,71 +454,152 @@ def gen(spec, outdir: Path):
     # ---------------- 03_transient.mac ----------------
     if ana.get("type", "static") == "transient":
         un = ana.get("unload") or {}
-        tgt = un.get("target", "ice")
-        if tgt == "ice" and not ice_mass:
-            raise SystemExit("analysis.unload.target=ice 但 ice.enabled=false")
-        # 卸载带用弧长 s 定义，落成单元编号区间（编号沿线路单调，选中集合天然连续）
-        s_from = float(un.get("s_from", un.get("x_from", 0.0)))
-        s_to = float(un.get("s_to", un.get("x_to", Ltot)))
+        dt = float(ana.get("dt", 1.0e-3))
+        t_end = float(ana.get("t_end", 2.0))
         s_of = {n["id"]: n["s"] for n in nodes}
         base = len(elems) + 1   # 覆冰 MASS21 元素紧跟导线/串单元创建，按 ice_mass 顺序连续编号
-        if tgt == "ice":
-            pairs = [(base + i, s_of[nid_]) for i, nid_ in enumerate(ice_mass)]
-            label = "MASS21 覆冰质量"
-        else:
-            pairs = [(e["id"], 0.5 * (s_of[e["n1"]] + s_of[e["n2"]])) for e in cable]
-            label = "LINK180 导线"
-        sel = sorted(i for i, sv in pairs if s_from - 1e-9 <= sv <= s_to + 1e-9)
-        if not sel:
-            raise SystemExit(f"卸载带 s∈[{s_from:g}, {s_to:g}] 内没有{label}单元，检查 analysis.unload 范围")
-        e0, e1 = sel[0], sel[-1]
-        if sel != list(range(e0, e1 + 1)):
-            raise SystemExit("卸载带在单元编号上不连续（s 区间跨了空档），请把范围改成连续一段")
 
-        t = Buf("! 03_transient.mac  瞬态 + 按弧长区间卸载")
-        t("FINISH")
-        t("/CLEAR,NOSTART")
-        t(f"RESUME,{spec['name']}_static,db")
-        t()
-        t("/SOLU")
-        t("ANTYPE,4")
-        t("TRNOPT,FULL            ! 完全法：生死单元不能用模态叠加")
-        t("ALPHAD,SOL_ALPHA")
-        t()
-        t("! ---- 第 0 步：只传递静力初始条件，不开时间积分 ----")
-        t("TIME,1.0E-6")
-        t("TIMINT,OFF")
-        t("DELTIM,1.0E-6,1.0E-6,1.0E-6")
-        t("KBC,1")
-        t("SOLVE")
-        t()
-        t("! ---- t=0+ 卸载 ----")
-        t(f"! 卸载带：沿线路弧长 s ∈ [{num(s_from)}, {num(s_to)}] m")
-        t(f"!        → {label}单元 {e0}~{e1}，共 {len(sel)} 个（编号沿线路单调，故为连续区间）")
-        t(f"UNL_S1 = {num(s_from)}")
-        t(f"UNL_S2 = {num(s_to)}")
-        t(f"UNL_E1 = {e0}")
-        t(f"UNL_E2 = {e1}")
-        t(f"UNL_N  = {len(sel)}          ! 应等于下列 ESEL 后的 COUNT，不等就是编号映射错位")
-        t(f"CMSEL,S,{'E_ICE' if tgt == 'ice' else 'E_CABLE'}")
-        t("ESEL,R,ELEM,,UNL_E1,UNL_E2")
-        t("*GET,N_UNL,ELEM,0,COUNT")
-        t("*STATUS,N_UNL          ! 应等于 UNL_N；不等说明单元编号映射错位，先停")
-        t("EKILL,ALL")
-        t("ALLSEL                  ! 必须：否则下一轮只解子集")
-        t("! 手册：被杀单元不进总质量矩阵；节点力模拟的重量不随 EKILL 消失，须手动 FDELE")
-        t()
-        t("TIMINT,ON")
-        t("DELTIM,SOL_DT,SOL_DT,SOL_DT")
-        t("AUTOTS,OFF              ! 关自动步长：输出时间轴等距")
-        t("OUTRES,ALL,ALL          ! 默认只存最后子步，必须显式给")
-        t("*DO,IS,1,SOL_NST")
-        t("  TIME,IS*SOL_DT")
-        t("  SOLVE")
-        t("*ENDDO")
-        t("FINISH")
-        t(f"SAVE,{spec['name']}_trans,db")
-        files["03_transient.mac"] = t.text()
+        def pick(tgt, s_from, s_to):
+            """把弧长带 [s_from, s_to] 落成连续单元编号区间；编号沿线路单调，故天然连续。"""
+            if tgt == "ice":
+                if not ice_mass:
+                    raise SystemExit("analysis.unload.target=ice 但 ice.enabled=false")
+                pairs = [(base + i, s_of[nid_]) for i, nid_ in enumerate(ice_mass)]
+                label, cm = "MASS21 覆冰质量", "E_ICE"
+            else:
+                pairs = [(e["id"], 0.5 * (s_of[e["n1"]] + s_of[e["n2"]])) for e in cable]
+                label, cm = "LINK180 导线", "E_CABLE"
+            sel = sorted(i for i, sv in pairs if s_from - 1e-9 <= sv <= s_to + 1e-9)
+            if not sel:
+                raise SystemExit(f"卸载带 s∈[{s_from:g}, {s_to:g}] 内没有{label}单元，检查 analysis.unload 范围")
+            e0, e1 = sel[0], sel[-1]
+            if sel != list(range(e0, e1 + 1)):
+                raise SystemExit(f"卸载带 s∈[{s_from:g}, {s_to:g}] 在单元编号上不连续"
+                                 "（s 区间跨了空档，或冰质量单元顺序与节点顺序不一致）")
+            return dict(tgt=tgt, cm=cm, label=label, e0=e0, e1=e1, n=len(sel),
+                        s0=s_from, s1=s_to)
+
+        def emit_one(buf, sg, tag=""):
+            buf(f"! 卸载带：沿线路弧长 s ∈ [{num(sg['s0'])}, {num(sg['s1'])}] m")
+            buf(f"!        → {sg['label']}单元 {sg['e0']}~{sg['e1']}，共 {sg['n']} 个"
+                "（编号沿线路单调，故为连续区间）")
+            buf(f"UNL{tag}_S1 = {num(sg['s0'])}")
+            buf(f"UNL{tag}_S2 = {num(sg['s1'])}")
+            buf(f"UNL{tag}_E1 = {sg['e0']}")
+            buf(f"UNL{tag}_E2 = {sg['e1']}")
+            buf(f"UNL{tag}_N  = {sg['n']}          ! 应等于下列 ESEL 后的 COUNT，不等就是编号映射错位")
+            buf(f"CMSEL,S,{sg['cm']}")
+            buf(f"ESEL,R,ELEM,,UNL{tag}_E1,UNL{tag}_E2")
+            buf(f"*GET,N_UNL{tag},ELEM,0,COUNT")
+            buf(f"*STATUS,N_UNL{tag}          ! 应等于 UNL{tag}_N；不等说明单元编号映射错位，先停")
+            buf("EKILL,ALL")
+            buf("ALLSEL                  ! 必须：否则下一轮只解子集")
+            buf("! 手册：被杀单元不进总质量矩阵；节点力模拟的重量不随 EKILL 消失，须手动 FDELE")
+
+        raw_stages = un.get("stages")
+        if raw_stages:
+            # 多段卸载：每段在指定时刻 t 释放一片区段（继发/连锁脱冰）。t 必须是 dt 的整数倍，
+            # 否则阶段边界落不到输出时间轴上，事后按时间挑帧会错位。
+            stages, prev = [], 0.0
+            for j, st in enumerate(raw_stages):
+                tv = float(st.get("t", 0.0))
+                if tv < -1e-12:
+                    raise SystemExit(f"analysis.unload.stages[{j}].t={tv} 为负")
+                if tv <= prev - 1e-12:
+                    raise SystemExit(f"analysis.unload.stages[{j}].t={tv} 必须严格递增（上一段 {prev}）")
+                if abs(tv / dt - round(tv / dt)) > 1e-6:
+                    raise SystemExit(f"analysis.unload.stages[{j}].t={tv} 不是 dt={dt} 的整数倍，"
+                                     "阶段边界会落在两个子步之间")
+                if tv >= t_end:
+                    raise SystemExit(f"analysis.unload.stages[{j}].t={tv} ≥ t_end={t_end}，来不及算")
+                sg = pick(st.get("target", un.get("target", "ice")),
+                          float(st.get("s_from", un.get("s_from", 0.0))),
+                          float(st.get("s_to", un.get("s_to", Ltot))))
+                sg["t"] = tv
+                sg["note"] = st.get("note", "")
+                stages.append(sg)
+                prev = tv
+            if stages[-1]["t"] >= t_end - 1e-12:
+                raise SystemExit("最后一段卸载时刻必须早于 t_end")
+
+            t = Buf("! 03_transient.mac  瞬态 + 多段按时刻卸载")
+            t("FINISH")
+            t("/CLEAR,NOSTART")
+            t(f"RESUME,{spec['name']}_static,db")
+            t()
+            t("/SOLU")
+            t("ANTYPE,4")
+            t("TRNOPT,FULL            ! 完全法：生死单元不能用模态叠加")
+            t("ALPHAD,SOL_ALPHA")
+            t()
+            t("! ---- 第 0 步：只传递静力初始条件，不开时间积分 ----")
+            t("TIME,1.0E-6")
+            t("TIMINT,OFF")
+            t("DELTIM,1.0E-6,1.0E-6,1.0E-6")
+            t("KBC,1")
+            t("SOLVE")
+            t()
+            t("TIMINT,ON")
+            t("DELTIM,SOL_DT,SOL_DT,SOL_DT")
+            t("AUTOTS,OFF              ! 关自动步长：输出时间轴等距")
+            t("OUTRES,ALL,ALL          ! 默认只存最后子步，必须显式给")
+            for j, sg in enumerate(stages):
+                t()
+                t(f"! ==== 阶段 {j+1}/{len(stages)}：t={num(sg['t'])} s 卸载 ====")
+                if sg["note"]:
+                    t(f"! {sg['note']}")
+                emit_one(t, sg, str(j + 1))
+                t_next = stages[j + 1]["t"] if j + 1 < len(stages) else t_end
+                nstep = int(round((t_next - sg["t"]) / dt))
+                if nstep <= 0:
+                    raise SystemExit(f"阶段 {j+1} 的时长 ({t_next}-{sg['t']}) 不足一个 dt")
+                t(f"*DO,IS{j+1},1,{nstep}")
+                t(f"  TIME,{num(sg['t'])}+IS{j+1}*SOL_DT")
+                t("  SOLVE")
+                t("*ENDDO")
+            t("FINISH")
+            t(f"SAVE,{spec['name']}_trans,db")
+            files["03_transient.mac"] = t.text()
+        else:
+            tgt = un.get("target", "ice")
+            s_from = float(un.get("s_from", un.get("x_from", 0.0)))
+            s_to = float(un.get("s_to", un.get("x_to", Ltot)))
+            sg = pick(tgt, s_from, s_to)
+            e0, e1 = sg["e0"], sg["e1"]
+            label = sg["label"]
+            sel = list(range(e0, e1 + 1))
+
+            t = Buf("! 03_transient.mac  瞬态 + 按弧长区间卸载")
+            t("FINISH")
+            t("/CLEAR,NOSTART")
+            t(f"RESUME,{spec['name']}_static,db")
+            t()
+            t("/SOLU")
+            t("ANTYPE,4")
+            t("TRNOPT,FULL            ! 完全法：生死单元不能用模态叠加")
+            t("ALPHAD,SOL_ALPHA")
+            t()
+            t("! ---- 第 0 步：只传递静力初始条件，不开时间积分 ----")
+            t("TIME,1.0E-6")
+            t("TIMINT,OFF")
+            t("DELTIM,1.0E-6,1.0E-6,1.0E-6")
+            t("KBC,1")
+            t("SOLVE")
+            t()
+            t("! ---- t=0+ 卸载 ----")
+            emit_one(t, sg, "")
+            t()
+            t("TIMINT,ON")
+            t("DELTIM,SOL_DT,SOL_DT,SOL_DT")
+            t("AUTOTS,OFF              ! 关自动步长：输出时间轴等距")
+            t("OUTRES,ALL,ALL          ! 默认只存最后子步，必须显式给")
+            t("*DO,IS,1,SOL_NST")
+            t("  TIME,IS*SOL_DT")
+            t("  SOLVE")
+            t("*ENDDO")
+            t("FINISH")
+            t(f"SAVE,{spec['name']}_trans,db")
+            files["03_transient.mac"] = t.text()
 
     # ---------------- 04_post.mac ----------------
     dbname = f"{spec['name']}_trans" if ana.get("type") == "transient" else f"{spec['name']}_static"
@@ -523,12 +611,21 @@ def gen(spec, outdir: Path):
     q("/POST1")
     q("*GET,NSET_NUM,ACTIVE,0,SET,NSET")
     q("*CFOPEN,out_time,CSV")
+
+    cols = ["'TIME_s'", "'UY_MID_m'", "'RF_X1_N'"]          # 表头
+    vals = ["TT", "UYV", "RFV"]                             # *VWRITE 变量
+    fmts = ["E16.8"] * 3
     if is3d:
-        q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N','RF_H_N'")
-        q("(A8,',',A8,',',A8,',',A8)")
-    else:
-        q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N'")
-        q("(A8,',',A8,',',A8)")
+        cols.append("'RF_H_N'")
+        vals.append("RFH")
+        fmts.append("E16.8")
+    if string:
+        cols.append("'SWAY_deg'")
+        vals.append("SW")
+        fmts.append("E16.8")
+
+    q("*VWRITE," + ",".join(cols))
+    q("(" + ",',',".join("A8" for _ in cols) + ")            ! 字段间必须有 ,',', 分隔")
     q("SET,FIRST")
     q("*DO,II,1,NSET_NUM")
     q("  *GET,TT,ACTIVE,0,SET,TIME")
@@ -537,11 +634,19 @@ def gen(spec, outdir: Path):
     if is3d:
         q("  *GET,RFZ,NODE,OUT_SUP_NODE,F,Z")
         q("  RFH = RFV*OUT_SUP_COS + RFZ*OUT_SUP_SIN")
-        q("  *VWRITE,TT,UYV,RFV,RFH")
-        q("  (E16.8,',',E16.8,',',E16.8,',',E16.8)")
-    else:
-        q("  *VWRITE,TT,UYV,RFV")
-        q("  (E16.8,',',E16.8,',',E16.8)")
+    if string:
+        q("  ! 摆角：用串顶/线夹两端当前坐标算，不用 arctan(UX/L)（后者假设串端只平动）")
+        q("  *GET,UXT,NODE,OUT_ST_TOP,U,X")
+        q("  *GET,UYT,NODE,OUT_ST_TOP,U,Y")
+        q("  *GET,UZT,NODE,OUT_ST_TOP,U,Z")
+        q("  *GET,UXE,NODE,OUT_ST_END,U,X")
+        q("  *GET,UYE,NODE,OUT_ST_END,U,Y")
+        q("  *GET,UZE,NODE,OUT_ST_END,U,Z")
+        q("  STH = SQRT((UXE-UXT)**2+(UZE-UZT)**2)          ! 串两端水平位移差")
+        q("  STV = OUT_ST_LEN + UYE - UYT                  ! 串当前竖直投影")
+        q("  SW  = ATAN2(STH,STV)*57.2957795                ! 摆角，deg（大小，不分左右）")
+    q("  *VWRITE," + ",".join(vals))
+    q("  (" + ",',',".join("E16.8" for _ in vals) + ")")
     q("  SET,NEXT")
     q("*ENDDO")
     q("*CFCLOS")

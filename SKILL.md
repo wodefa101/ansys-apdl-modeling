@@ -1,9 +1,9 @@
 ---
 name: ansys-apdl-modeling
-description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、结构图、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
+description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.2.1
+  version: 2.3.0
   scope: cable-and-truss-structures
 ---
 
@@ -20,6 +20,7 @@ metadata:
 ## 30 秒上手
 
 ```bash
+python3 scripts/derive_spec.py card.json -o run/case1                  # 0 有导线参数表时：卡片 → spec.json + 推导台账
 python3 scripts/model_check.py spec.json                              # 1 自检 → preflight_report.json，BLOCK 必须 0
 python3 scripts/gen_apdl.py spec.json -o run/case1 --strict --check    # 2 生成 + lint → 成套宏 + 证据台账
 python3 scripts/spec2model.py spec.json -o run/case1 --validate        # 3 规范模型 model.json（可选）
@@ -34,8 +35,9 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 | 手上有什么 | 先做什么 | 再做什么 |
 |---|---|---|
-| 有参数（档距、垂度、材料、冰载） | 写 `spec.json`（字段见 `references/spec-schema.md`） | 走上面 5 步 |
-| 有工程图 / 截图 | 填 `assets/brief_template.md` → `brief_lint.py` 通过 → 用户核 | 才写 `spec.json` |
+| 有参数（档距、垂度、材料、冰载） | 写 `spec.json`（字段见 `references/spec-schema.md`） | 走上面 1→5 步 |
+| 有导线参数表 + 气象条件 + 杆塔表（绝大多数线路图） | 填参数卡 → `derive_spec.py` 自动判控制条件、解状态方程、出垂度与 ΔT（`references/drawing-to-spec.md`） | 走 1→5 步 |
+| 有工程图 / 截图 | 填 `assets/brief_template.md` → `brief_lint.py` 通过 → 用户核 | 才写规格 |
 
 **每个输入量必须带五态之一**：`EXPLICIT`（明确，别名 `GIVEN`）/ `DERIVED`（算出，给推导式）/
 `INFERRED`（由图形关系推得）/ `ASSUMED`（经验取值，写清错了会怎样）/ `UNKNOWN`（读不出，必须问）。
@@ -44,6 +46,11 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 **空间折线（转角线路）**：`geometry.bearings` 给每档方位角（deg，自 +X 向 +Z 转，竖向仍是 −Y 重力）；
 `insulators[].support` 挂串（0 起）；卸载带用弧长 `analysis.unload.s_from/s_to`。方位角全 0 时与旧平面模型逐字节相同，
 现有 `assets/specs/three_span_turn_ice.json` 是 320/410/280 m、+28°/−15° 的现成算例。塔身、横担、缓和曲线仍属规格外。
+
+**多段卸载（继发/连锁脱冰）**：`analysis.unload.stages` 给每段 `{t, s_from, s_to}`，生成器按时刻切时间轴、逐段 `EKILL`；
+`t` 必须是 `dt` 的整数倍（否则阶段边界落在两个子步之间，事后挑帧会错位），脚本会拒绝。
+单段写在 `unload.s_from/s_to`（等价一段 t=0），输出与旧版逐字节相同。
+有串时 `04_post.mac` 自动多出一列 `SWAY_deg`（串两端当前坐标 `ATAN2(水平位移差, 当前竖直投影)`，不分左右，只给大小）。
 
 **两层模型**：`spec.json`（参数化，人写）→ `spec2model.py` → `model.json`（显式节点/单元/约束/质量 + 逐条证据，
 `schemas/model_spec.schema.json` 可校验）。改几何改 L2，查"到底建了什么、依据什么"看 L1。
@@ -91,11 +98,11 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 | 目录 | 内容 |
 |---|---|
-| `scripts/` | 7 个 CLI：`gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `csv_selfcheck`，全 stdlib |
+| `scripts/` | 8 个 CLI：`derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `csv_selfcheck`，全 stdlib |
 | `workflows/` | 六道门逐步操作 `01…06` |
-| `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、错指纹库、视觉抽取、规格字段、验证清单、手册页码 |
+| `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、错指纹库、视觉抽取、图纸→规格、规格字段、验证清单、手册页码 |
 | `schemas/` `runtime/` | 规范模型 JSON Schema；preflight 与 adapter 契约 |
-| `templates/` `assets/` `examples/` | 台账与清单模板；任务书、报告模板、三份示例规格；一份填好的任务书 |
+| `templates/` `assets/` `examples/` | 台账与清单模板；任务书、报告模板、四份示例规格（含多段卸载）、两张参数卡（含按真实图纸填的六盘水 N1–N4）；一份填好的任务书 |
 | `tests/` | `run_regression.py`（改脚本后必跑）、`acceptance_matrix.md` |
 | `prompts/` | 读图抽取、APDL 生成、力学复核 |
 | `install/` `INSTALL.md` | 装到豆包/Claude/Codex 等客户端；无 skill 机制时的精简系统提示 |

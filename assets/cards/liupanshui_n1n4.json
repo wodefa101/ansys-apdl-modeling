@@ -1,0 +1,148 @@
+{
+  "name": "n1n4",
+  "conductor": {
+    "model": "JLHA1/G1A-400/95",
+    "area_mm2": 531.37,
+    "d_mm": 29.1,
+    "mass_kg_per_m": 1.857,
+    "E_MPa": 65170,
+    "alpha_per_C": 2.05e-05,
+    "Tp_N": 223031.5,
+    "safety_factor": 2.6,
+    "source": "导线力学特性表 Q07551S-D01-06"
+  },
+  "line": {
+    "air_rho": 1.225,
+    "Cd": 1.2,
+    "ice_rho_kg_m3": 900,
+    "note": "N1 转角 2°45'52\" 按 0 处理（<3°，做平面模型）；首档方位角取 0°"
+  },
+  "conditions": [
+    {
+      "name": "最低温",
+      "t_C": -20,
+      "wind_mps": 0,
+      "ice_mm": 0
+    },
+    {
+      "name": "平均温",
+      "t_C": 10,
+      "wind_mps": 0,
+      "ice_mm": 0
+    },
+    {
+      "name": "最大风",
+      "t_C": -5,
+      "wind_mps": 31,
+      "ice_mm": 0
+    },
+    {
+      "name": "覆冰",
+      "t_C": -5,
+      "wind_mps": 15,
+      "ice_mm": 40
+    },
+    {
+      "name": "最高温",
+      "t_C": 40,
+      "wind_mps": 0,
+      "ice_mm": 0
+    },
+    {
+      "name": "安装",
+      "t_C": -10,
+      "wind_mps": 10,
+      "ice_mm": 0
+    }
+  ],
+  "spans_m": [
+    186,
+    396,
+    228
+  ],
+  "spans_source": "杆塔明细表 Q07551S-D01-05 档距列（与水平档距列交叉校验）",
+  "towers": [
+    {
+      "id": "N1",
+      "type": "SJ2-38",
+      "ground_m": 2511.9,
+      "call_height_m": 38.0,
+      "call_height_state": "INFERRED",
+      "call_height_source": "塔型后缀 38",
+      "angle_deg": 0.0,
+      "call_height_confirmed": true,
+      "note": "呼高 38 取塔型后缀；《铁塔一览图》(图号 JZ-14110C) 的 SJ144 范围 25~30 m 属另一图号系列，可能不是本项目塔型"
+    },
+    {
+      "id": "N2",
+      "type": "SZ144",
+      "ground_m": 2523.3,
+      "call_height_m": 44.0,
+      "call_height_state": "INFERRED",
+      "call_height_source": "塔型后缀 44",
+      "angle_deg": 0.0,
+      "call_height_confirmed": true
+    },
+    {
+      "id": "N3",
+      "type": "SZ144",
+      "ground_m": 2519.6,
+      "call_height_m": 44.0,
+      "call_height_state": "INFERRED",
+      "call_height_source": "塔型后缀 44",
+      "angle_deg": 0.0,
+      "call_height_confirmed": true
+    },
+    {
+      "id": "N4",
+      "type": "SJ1-38",
+      "ground_m": 2497.3,
+      "call_height_m": 38.0,
+      "call_height_state": "INFERRED",
+      "call_height_source": "塔型后缀 38",
+      "angle_deg": 0.0,
+      "call_height_confirmed": true,
+      "note": "呼高 38 取塔型后缀；同 N1，一览图呼高范围与本图不符，以明细表为准并在塔型图核对"
+    }
+  ],
+  "line_azimuth_deg": 0.0,
+  "insulators": [
+    {
+      "support": 1,
+      "model": "5SX1",
+      "length_m": 6.582
+    },
+    {
+      "support": 2,
+      "model": "5SX1",
+      "length_m": 6.582
+    }
+  ],
+  "dx_m": 0.5,
+  "damping_alpha": 0.05,
+  "analysis": {
+    "type": "transient",
+    "t_end": 6.0,
+    "dt": 0.001,
+    "unload": {
+      "auto": {
+        "span_index": 1,
+        "length_m": 15.0
+      }
+    }
+  },
+  "drawing_checks": {
+    "representative_span_m": 315.0,
+    "vertical_span_m": [
+      -3,
+      100,
+      357,
+      398,
+      19
+    ],
+    "f100": {
+      "t_C": -5,
+      "value_m": 1.047
+    }
+  }
+}

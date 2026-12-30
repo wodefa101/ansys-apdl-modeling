@@ -180,6 +180,75 @@ def main():
             f"{len(names)} 项，根目录 {sorted(roots)}，manifest 有 sha256"
             if ok else "zip 结构或 manifest 不合规")
 
+    # R14 图纸 → 规格：导线参数卡必须推出与手算一致的 H/ΔT/垂度，且产物能过生成闸门
+    out14 = work / "R14"
+    out14.mkdir(parents=True, exist_ok=True)
+    card = ROOT / "assets" / "cards" / "liupanshui_n1n4.json"
+    r = run([PY, str(ROOT / "scripts" / "derive_spec.py"), str(card), "-o", str(out14)])
+    if r.returncode != 0:
+        rec("R14", "图纸 → 规格（控制条件/H/垂度）", False, f"derive_spec rc={r.returncode}: {r.stdout[-300:]}")
+    else:
+        sp14 = json.loads((out14 / "spec.json").read_text(encoding="utf-8"))
+        H = sp14["initial_tension"]["dT"]["value"] * sp14["material"]["E"]["value"] \
+            * sp14["material"]["area"]["value"] * sp14["material"]["alpha"]["value"]
+        sags = [v["value"] for v in sp14["geometry"]["sag"]]
+        # 手算基准：Tp/n=85781.3 N；ΔT=120.84 K；斜抛物线 f=4.809/21.703/7.249 m
+        ok_H = abs(H - 85781.3) / 85781.3 < 0.002
+        ok_dT = abs(sp14["initial_tension"]["dT"]["value"] - 120.84) < 0.05
+        ok_f = (abs(sags[0] - 4.809) < 0.01 and abs(sags[1] - 21.703) < 0.02
+                and abs(sags[2] - 7.249) < 0.01)
+        pf = run([PY, str(ROOT / "scripts" / "model_check.py"), str(out14 / "spec.json"),
+                  "--out", str(out14 / "pf.json")])
+        gen = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(out14 / "spec.json"),
+                   "-o", str(out14), "--strict", "--check"])
+        ok = ok_H and ok_dT and ok_f and pf.returncode == 0 and gen.returncode == 0
+        rec("R14", "图纸 → 规格（控制条件/H/垂度）", ok,
+            f"H={H/1e3:.2f} kN、ΔT={sp14['initial_tension']['dT']['value']:.2f} K、"
+            f"f={'/'.join(f'{x:.3f}' for x in sags)} m；preflight rc={pf.returncode}、"
+            f"gen --strict rc={gen.returncode}"
+            + ("" if ok else "；与手算基准不符或闸门未过"))
+
+    # R15 多段卸载：阶段边界必须落在 dt 整数倍上、按时刻分块生成；非整数倍必须被拒
+    spec15 = ROOT / "assets" / "specs" / "multistage_release.json"
+    out15 = work / "R15"
+    out15.mkdir(parents=True, exist_ok=True)
+    r = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(spec15), "-o", str(out15), "--strict"])
+    if r.returncode != 0:
+        rec("R15", "多段卸载（继发脱冰时刻表）", False, f"gen rc={r.returncode}: {r.stdout[-300:]}")
+    else:
+        mac = (out15 / "03_transient.mac").read_text(encoding="utf-8")
+        ok_stage = all(k in mac for k in ("阶段 1/3", "阶段 2/3", "阶段 3/3",
+                                          "*DO,IS1,1,1200", "*DO,IS2,1,1200", "*DO,IS3,1,1600",
+                                          "UNL1_E1", "UNL2_E1", "UNL3_E1"))
+        # 负例：t 不是 dt 整数倍 → 必须拒绝
+        bad15 = work / "bad_stage.json"
+        d = json.loads(spec15.read_text(encoding="utf-8"))
+        d["analysis"]["unload"]["stages"][1]["t"] = {"value": 1.2005, "state": "ASSUMED",
+                                                     "source": "负例", "confirmed": True}
+        bad15.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        rb = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(bad15), "-o", str(work / "bad15")])
+        ok_guard = rb.returncode != 0 and "整数倍" in (rb.stdout + rb.stderr)
+        rec("R15", "多段卸载（继发脱冰时刻表）", ok_stage and ok_guard,
+            f"三段分块={ok_stage}；非 dt 整数倍被拒={ok_guard}")
+
+    # R16 摆角列：有串时 04_post 必须出 SWAY_deg，且格式串字段数与 *VWRITE 一致
+    out16 = work / "R16"
+    out16.mkdir(parents=True, exist_ok=True)
+    r = run([PY, str(ROOT / "scripts" / "gen_apdl.py"),
+             str(ROOT / "assets" / "specs" / "two_span_insulator_ice.json"),
+             "-o", str(out16), "--strict"])
+    post16 = (out16 / "04_post.mac").read_text(encoding="utf-8") if r.returncode == 0 else ""
+    ok_sway = ("'SWAY_deg'" in post16 and "ATAN2(STH,STV)" in post16
+               and "OUT_ST_LEN + UYE - UYT" in post16
+               and "OUT_ST_TOP" in (out16 / "params.mac").read_text(encoding="utf-8"))
+    bad16 = work / "bad_vwrite.mac"
+    bad16.write_text("FINISH\n*CFOPEN,o,CSV\n*VWRITE,TT,UYV,RFV\n(A8,A8,A8)\n*CFCLOS\n",
+                     encoding="utf-8")
+    rl = run([PY, str(ROOT / "scripts" / "apdl_lint.py"), str(bad16)])
+    ok_lint = rl.returncode != 0
+    rec("R16", "摆角输出 + *VWRITE 格式串守门", ok_sway and ok_lint,
+        f"SWAY/串长参数={ok_sway}；漏分隔符被 lint 拦住={ok_lint}")
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)

@@ -1,6 +1,6 @@
 # ansys-apdl-modeling
 
-> v2.2.1 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.3.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill（索体系，平面或空间折线线路）：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
@@ -16,6 +16,9 @@
 需要 Python 3.8+（无第三方依赖）。ANSYS 只在第 4、5 道门需要。
 
 ```bash
+# 0 有导线参数表时：参数卡 → 规格 + 推导台账（控制条件/状态方程/垂度/等效降温）
+python3 scripts/derive_spec.py assets/cards/liupanshui_n1n4.json -o run/n1n4
+
 # 1 规格自检（不需要 ANSYS）
 python3 scripts/model_check.py assets/specs/single_span_ice.json
 

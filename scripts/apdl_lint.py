@@ -211,6 +211,13 @@ def lint(path: Path):
                         issues.append((idx, "ERROR",
                                        f"字符串字段 {m.group(0)} 超过 A8：手册限定字符段最长 "
                                        f"8 个字符，表头会被截断/错位"))
+                # 字段数必须与格式串一致，且字段之间要有 ,',', 分隔（写成 A8'A8 会错位且不报错）
+                nf = _count_fields(cu)
+                sep = fmt.count(",',',")
+                if nf and sep != nf - 1:
+                    issues.append((idx, "ERROR",
+                                   f"*VWRITE 有 {nf} 个字段，但格式串里有 {sep} 个 ,',', 分隔"
+                                   f"（应为 {max(nf-1, 0)} 个）：列会串位，ANSYS 不报错"))
 
     # MASS21：KEYOPT(3) 与实常数个数必须配套，否则质量只落到部分方向
     if mass21_types:
@@ -251,6 +258,18 @@ def lint(path: Path):
                        "RESUME 出现在 /CLEAR 之前，/CLEAR 会清掉刚读入的模型；调整为先 /CLEAR 再 RESUME"))
 
     return issues
+
+
+def _count_fields(line):
+    """数 *VWRITE 的字段个数：逗号在引号外才算分隔。"""
+    body = re.sub(r"^\*\s*\w+\s*,?\s*", "", line.strip())
+    n, inq = 1, False
+    for ch in body:
+        if ch == "'":
+            inq = not inq
+        elif ch == "," and not inq:
+            n += 1
+    return n
 
 
 def main(argv):

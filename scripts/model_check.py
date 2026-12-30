@@ -151,7 +151,39 @@ def run(spec):
 
     # ---------- 2c 卸载带范围 ----------
     un = (spec.get("analysis") or {}).get("unload") or {}
-    if un:
+    ana_all = spec.get("analysis") or {}
+    if un.get("stages"):
+        dt_s = float(val(ana_all.get("dt", 1e-3), 1e-3))
+        t_end_s = float(val(ana_all.get("t_end", 2.0), 2.0))
+        Lplan = sum(spans)
+        prev_t, done, ok = -1.0, [], True
+        for j, st in enumerate(un["stages"]):
+            tj = float(val(st.get("t", 0.0), 0.0))
+            a = float(val(st.get("s_from", 0.0), 0.0))
+            b = float(val(st.get("s_to", Lplan), Lplan))
+            if tj <= prev_t:
+                add("FAIL", f"卸载阶段{j+1} 时刻", f"t={tj:g} 未严格递增（上一段 {prev_t:g}）"); ok = False
+            if abs(tj / dt_s - round(tj / dt_s)) > 1e-6:
+                add("FAIL", f"卸载阶段{j+1} 时刻", f"t={tj:g} 不是 dt={dt_s:g} 的整数倍，"
+                                                "阶段边界会落在两个子步之间"); ok = False
+            if tj >= t_end_s:
+                add("FAIL", f"卸载阶段{j+1} 时刻", f"t={tj:g} ≥ t_end={t_end_s:g}"); ok = False
+            if not (0.0 <= a < b <= Lplan + 1e-9):
+                add("FAIL", f"卸载阶段{j+1} 区间", f"s∈[{a:g},{b:g}] 不合法或起止反了"); ok = False
+            else:
+                for (ja, aa, bb) in done:
+                    if a < bb - 1e-9 and b > aa + 1e-9:
+                        add("WARN", f"卸载阶段{j+1} 区间",
+                            f"s∈[{a:g},{b:g}] 与阶段{ja+1} s∈[{aa:g},{bb:g}] 重叠："
+                            "重复 EKILL 不报错但会少算冰质量，多半是笔误")
+                        break
+                done.append((j, a, b))
+            prev_t = tj
+        if ok:
+            add("PASS", "多段卸载", f"{len(un['stages'])} 段，时刻 " +
+                "、".join(f"{float(val(x.get('t', 0), 0)):g}" for x in un["stages"]) +
+                " s；全部是 dt 整数倍、严格递增")
+    elif un:
         Lplan = sum(spans)
         s0 = float(val(un.get("s_from", un.get("x_from", 0.0)), 0.0))
         s1 = float(val(un.get("s_to", un.get("x_to", Lplan)), Lplan))

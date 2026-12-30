@@ -1,3 +1,38 @@
+## 2.3.0 — 2026-12-30
+
+**新增 `scripts/derive_spec.py`：从导线参数卡推规格（图纸建模的真正缺口）**
+- 之前从"导线参数表 + 气象条件 + 杆塔明细表"到 `spec.json` 全靠手推：定控制工况、解状态方程、出张力、
+  出各档垂度、换等效降温。每步都可能抄错，抄错在 ANSYS 里不报错。现在这条链是程序。
+- 输入 `card.json`（`references/drawing-to-spec.md`，实例 `assets/cards/liupanshui_n1n4.json`）：
+  导线 A/d/m/E/α/Tp/n + 全部气象工况 + 档距 + 每基塔地面高程与呼高 + 串长 + 分析参数。
+- 控制条件用**穷举 + 状态方程**判（设某工况达许用应力，解其余工况应力，全都 ≤ 许用者才控制），
+  等价于临界档距法但不用先给工况排序；`σ_max=Tp/(nA)`，`H=σA`，`f=wL²/(8Hcosβ)`，`ΔT=H/(EAα)`。
+- 输出 `spec.json`（每个派生量带 `DERIVED` 与算式）+ `derivation.md`（单位荷载表、控制条件判定表、各档几何、派生量、对账）。
+- 图纸对账：代表档距（1%）、垂直档距（8%，并反算"该多高才对"作诊断）、百米弧垂 vs 架线表（8%，超差多半是初伸长口径）。
+- `--with-creep 20`：按架线表口径把初伸长折成额外降温写进规格（默认不加，动力分析用满应力几何）。
+
+**新增多段卸载（继发/连锁脱冰）**
+- `analysis.unload.stages: [{t, s_from, s_to}]`：按时刻切时间轴、逐段 `EKILL`，`*DO` 块按段编号（`IS1/IS2/…`）。
+- 校验并拒绝：`t` 非 `dt` 整数倍（阶段边界落不到输出时间轴）、不严格递增、`t ≥ t_end`、区间越界。
+  单段写法（`s_from/s_to`）输出与 2.2.1 **逐字节相同**（已用 diff 对拍）。
+- `model_check` 增"多段卸载"与"卸载阶段区间"：时刻合法性 + 区间互相重叠（重复 EKILL 会少算冰质量）。
+
+**新增绝缘子串摆角输出**
+- 有串时 `04_post.mac` 自动多一列 `SWAY_deg`：`ATAN2(串两端水平位移差, 串当前竖直投影)`，
+  用当前坐标而不是 `arctan(UX/L)`（后者假设串端只平动）；只给大小，不分左右。
+- 相应 `params.mac` 增 `OUT_ST_TOP/OUT_ST_END/OUT_ST_LEN`。
+
+**`apdl_lint` 增 `*VWRITE` 格式串字段数校验**
+- 字段数与格式串里的 `,',',` 个数必须一致（差一个就整列串位，ANSYS 不报错）。
+  本次就是先写出 `(A8','A8)` 这种错格式才补的规则。
+
+**示例与回归**
+- 新增 `assets/cards/liupanshui_n1n4.json`（六盘水 Q07551S 图纸 N1–N4，含呼高来源与对账基准）、
+  `assets/specs/multistage_release.json`（三段卸载 + 转角）。
+- 新增 `references/drawing-to-spec.md`。
+- 回归新增 R14（图纸→规格：H=85.78 kN、ΔT=120.84 K、f=4.809/21.703/7.249 m 与手算一致，且过严格闸门）、
+  R15（三段分块 + 非 dt 整数倍被拒）、R16（摆角列 + 漏分隔符被 lint 拦住）。基线 `FAIL 0 / PASS 12 / SKIP 3`。
+
 # 变更记录
 
 版本号写在 `SKILL.md` 的 frontmatter（`metadata.version:`），打包时由 `scripts/build_package.py` 读出来，
