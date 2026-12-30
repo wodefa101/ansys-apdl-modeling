@@ -34,4 +34,6 @@
 - [ ] Validation claims match evidence level.
 
 ## Regression cases
-R01 beam; R02 spatial truss; R03 cable static; R04 iced cable; R05 prestressed modal; R06 transient cable; R07 prescribed shedding update; R08 multi-span topology; R09 release smoke test.
+R01 beam; R02 spatial truss; R03 cable static; R04 iced cable; R05 prestressed modal; R06 transient cable; R07 prescribed shedding update; R08 multi-span topology; R09 release smoke test; R10 lint 反例（MASS21 缺 KEYOPT(3)）; R11 打包结构; R12 三维折线（转角线路）。
+
+自动可判：R00/R03/R04/R06/R08/R10/R11/R12；显式 SKIP：R01/R02（生成器只出索体系）、R09（需 MAPDL）。

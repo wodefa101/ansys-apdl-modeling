@@ -1,9 +1,9 @@
 # ansys-apdl-modeling
 
-> v2.1.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.2.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
-一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
+一个给 AI Agent 用的 ANSYS APDL 建模 Skill（索体系，平面或空间折线线路）：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
 
 重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、由图形推得的、经验假设的、读不出的，五类信息分开管理并逐条落台账；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
 

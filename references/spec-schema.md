@@ -32,15 +32,17 @@
     "dx":    {"value": 0.5, "unit": "m", "state": "ASSUMED", "source": "1/470 档距", "confirmed": true},
     "sag":   [{"value": 7.0,  "unit": "m", "state": "GIVEN", "source": "图1"},
               {"value": 11.4, "unit": "m", "state": "DERIVED", "source": "f₂=f₁(L₂/L₁)²"}],
-    "supports_y": [40.0, {"value": 52.0, "unit": "m", "state": "GIVEN", "source": "图1 高程"}]
+    "supports_y": [40.0, {"value": 52.0, "unit": "m", "state": "GIVEN", "source": "图1 高程"}],
+    "bearings": [{"value": 0.0,  "unit": "deg", "state": "GIVEN", "source": "图1 平面图"},
+                 {"value": 28.0, "unit": "deg", "state": "GIVEN", "source": "图1 转角塔标注"}]
   },
   "material": {"E": {"value": 6.6e10, "state": "ASSUMED", "source": "同型导线常用值", "confirmed": true}},
   "initial_tension": {"method": "temperature", "dT": {"value": 122.4, "state": "DERIVED", "source": "H/(EAα)"}},
-  "insulators": [{"x": 235.0, "length": 4.0, "area": 1.2e-3}],
+  "insulators": [{"support": 1, "length": 4.0, "area": 1.2e-3}],
   "ice": {"enabled": true, "kg_per_m": 4.10},
   "damping": {"alpha": 0.06},
   "analysis": {"type": "transient", "t_end": 3.0, "dt": 0.001,
-               "unload": {"target": "ice", "x_from": 225.0, "x_to": 245.0}}
+               "unload": {"target": "ice", "s_from": 225.0, "s_to": 245.0}}
 }
 ```
 
@@ -56,6 +58,7 @@
 | `geometry.sag` | 否 | `sag_ratio`×跨长 | 各跨垂度 m；标量表示每跨同值 |
 | `geometry.sag_ratio` | 否 | 0.03 | 只在没给 `sag` 时用 |
 | `geometry.supports_y` | 否 | 全 0 | 支点高度 m，长度必须 = 跨数 + 1。用来做不等高挂点 |
+| `geometry.bearings` | 否 | 全 0（平面） | 每档水平方位角 deg，长度必须 = 跨数。<br>定义：节点水平坐标由第 i 档方位角 θ_i 走弦，`x=x₀+Lcosθ, z=z₀+Lsinθ`，竖向仍为 −Y 重力方向。<br>θ=0 时与旧版平面模型**完全相同**；给非零值即空间折线（转角线路）。标量表示每档同角 |
 | `material.E/rho/alpha/area/nu` | 否 | 见下 | 导线材料；SI 单位（Pa、kg/m³、1/K、m²） |
 | `material.link_tension_only` | 否 | false | true → 输出 `SECCONTROL,,1`（LINK180 只受拉）；导线下垂可能碰地/松弛时开 |
 | `initial_tension.dT` | 否 | 25 | 降温量 K，产生初张力。**不是真实温差，是等效预应变的载体**：`ΔT = H/(E·A·alpha)`，`H` 由 `wL²/(8f)` 算。给 0 表示不施加初张力 |
@@ -63,14 +66,15 @@
 | `analysis.unload.target` | 否 | `ice` | `ice` 杀冰质量单元；`cable` 杀导线单元（断线） |
 | `ice.enabled` | 否 | false | 是否加覆冰集中质量 |
 | `ice.kg_per_m` | 否 | 0 | 覆冰线质量 kg/m，按 `dx` 分配到节点 |
-| `insulators[].x` | — | — | 悬垂串所在支点的水平位置 m，必须落在某支点上 |
+| `insulators[].support` | — | — | 悬垂串挂第几个支点（0 起）。三维折线上**推荐用它**，不受坐标影响 |
+| `insulators[].x` / `.s` | — | — | 或在旧写法里给沿线弧长坐标 m（平面模型下等于 x），必须落在某支点上；两者取其一 |
 | `insulators[].length` | 否 | 3.0 | 串长 m；该支点导线节点按此下移 |
 | `insulators[].area` | 否 | 1.0e-3 | 串等效截面积 m²（写入 `SECTYPE,2,LINK`） |
 | `damping.alpha` | 否 | 0.05 | 质量比例阻尼 1/s |
 | `analysis.type` | 否 | `static` | `static` 或 `transient` |
 | `analysis.t_end` / `dt` | 否 | 2.0 / 1e-3 | 观察时长 s / 积分步长 s |
 | `analysis.unload.target` | 否 | `ice` | `ice` 杀冰质量单元；`cable` 杀导线单元（断线） |
-| `analysis.unload.x_from/x_to` | 否 | 全跨 | 卸载区间的水平坐标 m |
+| `analysis.unload.s_from/s_to` | 否 | 全跨 | 卸载区间用**沿线弧长 s**（自首个支点起累计档距）m；`x_from/x_to` 是旧名，等价。三维折线上必须用 s，否则区间会串档 |
 
 编号约定（生成器固定，不要在生成的宏里手工重排）：
 

@@ -3,7 +3,7 @@ name: ansys-apdl-modeling
 description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、结构图、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.1.0
+  version: 2.2.0
   scope: cable-and-truss-structures
 ---
 
@@ -13,7 +13,7 @@ metadata:
 
 ## 何时用 / 何时不用
 
-- **用**：索、导线、绝缘子串、覆冰集中质量、按区段卸载；单跨与多跨连续索；静力 + 瞬态；看图重建结构；诊断"能跑通但结果不对"。
+- **用**：索、导线、绝缘子串、覆冰集中质量、按区段卸载；单跨与多跨连续索；**平面或空间折线线路（转角塔）**；静力 + 瞬态；看图重建结构；诊断"能跑通但结果不对"。
 - **只用一半**：桁架、刚架、板壳、实体。流程图与检查表照用，但生成器只出索体系，这些要按 `references/element-and-section.md` 手写。
 - **不用**：纯力学问答、只解释概念、不落 APDL 的场合。
 
@@ -40,6 +40,10 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 **每个输入量必须带五态之一**：`EXPLICIT`（明确，别名 `GIVEN`）/ `DERIVED`（算出，给推导式）/
 `INFERRED`（由图形关系推得）/ `ASSUMED`（经验取值，写清错了会怎样）/ `UNKNOWN`（读不出，必须问）。
 后两态未确认时 `--strict` 拒绝生成，`UNKNOWN` 一律拒绝。细则 `references/vision-extraction.md`。
+
+**空间折线（转角线路）**：`geometry.bearings` 给每档方位角（deg，自 +X 向 +Z 转，竖向仍是 −Y 重力）；
+`insulators[].support` 挂串（0 起）；卸载带用弧长 `analysis.unload.s_from/s_to`。方位角全 0 时与旧平面模型逐字节相同，
+现有 `assets/specs/three_span_turn_ice.json` 是 320/410/280 m、+28°/−15° 的现成算例。塔身、横担、缓和曲线仍属规格外。
 
 **两层模型**：`spec.json`（参数化，人写）→ `spec2model.py` → `model.json`（显式节点/单元/约束/质量 + 逐条证据，
 `schemas/model_spec.schema.json` 可校验）。改几何改 L2，查"到底建了什么、依据什么"看 L1。

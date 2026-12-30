@@ -113,6 +113,45 @@ def run(spec):
             else:
                 add("PASS", f"跨{i+1} 支点高差", f"Δy={dy:g} m")
 
+    # ---------- 2b 三维走向（每档方位角 / 转角） ----------
+    bear_raw = geo.get("bearings", geo.get("bearing", 0.0))
+    if isinstance(bear_raw, (int, float, dict)):
+        bears = [float(val(bear_raw, 0.0))] * len(spans)
+    else:
+        bears = [float(val(b, 0.0)) for b in bear_raw]
+    if len(bears) != len(spans):
+        add("FAIL", "方位角个数", f"bearings 有 {len(bears)} 个，档数 {len(spans)}，必须每档一个")
+    elif any(abs(b) > 1e-9 for b in bears):
+        x = z = 0.0
+        for L, b in zip(spans, bears):
+            x += L * math.cos(math.radians(b))
+            z += L * math.sin(math.radians(b))
+        turns = [(bears[i] - bears[i - 1] + 180.0) % 360.0 - 180.0 for i in range(1, len(bears))]
+        hard = [abs(d) for d in turns if abs(d) > 90.0]
+        big = [abs(d) for d in turns if 60.0 < abs(d) <= 90.0]
+        msg = ("档向 " + "、".join(f"{b:g}°" for b in bears)
+               + ("；转角 " + "、".join(f"{d:+.1f}°" for d in turns) if turns else "；单档无转角")
+               + f"；端点平面 ({x:.1f}, {z:.1f}) m，水平投影 {math.hypot(x, z):.1f} m / 档距和 {sum(spans):.1f} m")
+        if hard:
+            add("FAIL", "三维走向", msg + "；单档折返 >90°，档距与落地位置对不上，核方位角正负")
+        elif big:
+            add("WARN", "三维走向", msg + f"；最大转角 {max(big):.1f}° 偏大，串偏摆与相邻档耦合要单独核")
+        else:
+            add("PASS", "三维走向", msg)
+    else:
+        add("PASS", "三维走向", "全档方位角 0°（平面模型，Z 向无变化）")
+
+    # ---------- 2c 卸载带范围 ----------
+    un = (spec.get("analysis") or {}).get("unload") or {}
+    if un:
+        Lplan = sum(spans)
+        s0 = float(val(un.get("s_from", un.get("x_from", 0.0)), 0.0))
+        s1 = float(val(un.get("s_to", un.get("x_to", Lplan)), Lplan))
+        if not (0.0 <= s0 < s1 <= Lplan + 1e-9):
+            add("FAIL", "卸载带范围", f"s∈[{s0:g}, {s1:g}] 不在 [0, {Lplan:g}] 内或起止反了")
+        else:
+            add("PASS", "卸载带范围", f"s∈[{s0:g}, {s1:g}] m，占全线 {s1 - s0:g} m（{(s1 - s0) / Lplan * 100:.1f}%）")
+
     # ---------- 3 初张力自洽 ----------
     w = rho * area * G + m_ice * G
     EA = E * area
@@ -157,13 +196,21 @@ def run(spec):
     for L in spans:
         xs.append(xs[-1] + L)
     for k, it in enumerate(spec.get("insulators", []) or []):
-        xt = float(val(it.get("x", 0.0), 0.0))
         ln = float(val(it.get("length", 3.0), 3.0))
-        near = min(xs, key=lambda x: abs(x - xt))
-        if abs(near - xt) > 2 * dx:
-            add("FAIL", f"串{k+1} 位置", f"x={xt:g} 不在支点（最近支点 {near:g}），只允许挂在支点")
+        if "support" in it:
+            idx = int(val(it["support"], 0))
+            if not 0 <= idx < len(xs):
+                add("FAIL", f"串{k+1} 位置", f"support={idx} 越界（可选 0~{len(xs) - 1}）")
+                continue
+            near = xs[idx]
+            add("PASS", f"串{k+1} 位置", f"挂在第 {idx + 1} 个支点，s={near:g} m")
         else:
-            add("PASS", f"串{k+1} 位置", f"x={xt:g} ≈ 支点 {near:g}")
+            xt = float(val(it.get("s", it.get("x", 0.0)), 0.0))
+            near = min(xs, key=lambda x: abs(x - xt))
+            if abs(near - xt) > 2 * dx:
+                add("FAIL", f"串{k+1} 位置", f"s={xt:g} 不在支点（最近支点 {near:g}），只允许挂在支点")
+            else:
+                add("PASS", f"串{k+1} 位置", f"s={xt:g} ≈ 支点 {near:g}")
         span_here = min([spans[i] for i in range(len(spans)) if abs(xs[i] - near) < 1e-6] or spans)
         if ln > 0.6 * min(sags):
             add("WARN", f"串{k+1} 长度", f"{ln:g} m 已接近最小垂度 {min(sags):g} m，挂点几何要目视核一遍")

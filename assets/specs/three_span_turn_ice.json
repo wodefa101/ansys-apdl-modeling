@@ -1,0 +1,238 @@
+{
+  "name": "cable_3span_turn",
+  "geometry": {
+    "spans": [
+      {
+        "value": 320.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：第1档档距",
+        "locator": "示例平面图 尺寸链"
+      },
+      {
+        "value": 410.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：第2档档距",
+        "locator": "示例平面图 尺寸链"
+      },
+      {
+        "value": 280.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：第3档档距",
+        "locator": "示例平面图 尺寸链"
+      }
+    ],
+    "bearings": [
+      {
+        "value": 0.0,
+        "unit": "deg",
+        "state": "GIVEN",
+        "source": "示例：第1档线路方位角（自 +X 向 +Z 转）",
+        "locator": "示例平面图 转角标注"
+      },
+      {
+        "value": 28.0,
+        "unit": "deg",
+        "state": "GIVEN",
+        "source": "示例：第2档线路方位角（自 +X 向 +Z 转）",
+        "locator": "示例平面图 转角标注"
+      },
+      {
+        "value": -15.0,
+        "unit": "deg",
+        "state": "GIVEN",
+        "source": "示例：第3档线路方位角（自 +X 向 +Z 转）",
+        "locator": "示例平面图 转角标注"
+      }
+    ],
+    "dx": {
+      "value": 0.5,
+      "unit": "m",
+      "state": "ASSUMED",
+      "source": "1/470~1/600 档距",
+      "confirmed": true
+    },
+    "sag": [
+      {
+        "value": 12.8,
+        "unit": "m",
+        "state": "DERIVED",
+        "source": "连续索同 H 同 w：f_i=f_1(L_i/L_1)^2",
+        "confirmed": true
+      },
+      {
+        "value": 21.013,
+        "unit": "m",
+        "state": "DERIVED",
+        "source": "连续索同 H 同 w：f_i=f_1(L_i/L_1)^2",
+        "confirmed": true
+      },
+      {
+        "value": 9.8,
+        "unit": "m",
+        "state": "DERIVED",
+        "source": "连续索同 H 同 w：f_i=f_1(L_i/L_1)^2",
+        "confirmed": true
+      }
+    ],
+    "supports_y": [
+      {
+        "value": 40.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "挂点高程（示例基准面 40 m）",
+        "confirmed": true
+      },
+      {
+        "value": 52.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "挂点高程（示例基准面 40 m）",
+        "confirmed": true
+      },
+      {
+        "value": 45.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "挂点高程（示例基准面 40 m）",
+        "confirmed": true
+      },
+      {
+        "value": 58.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "挂点高程（示例基准面 40 m）",
+        "confirmed": true
+      }
+    ]
+  },
+  "material": {
+    "E": {
+      "value": 66000000000.0,
+      "unit": "Pa",
+      "state": "ASSUMED",
+      "source": "钢芯铝绞线量级",
+      "confirmed": true
+    },
+    "rho": {
+      "value": 3300.0,
+      "unit": "kg/m3",
+      "state": "ASSUMED",
+      "source": "等效密度",
+      "confirmed": true
+    },
+    "alpha": {
+      "value": 1.15e-05,
+      "unit": "1/K",
+      "state": "ASSUMED",
+      "source": "线膨胀系数",
+      "confirmed": true
+    },
+    "area": {
+      "value": 0.00065,
+      "unit": "m2",
+      "state": "ASSUMED",
+      "source": "等效截面积",
+      "confirmed": true
+    },
+    "link_tension_only": {
+      "value": false,
+      "state": "ASSUMED",
+      "source": "默认拉压",
+      "confirmed": true
+    }
+  },
+  "initial_tension": {
+    "method": "temperature",
+    "dT": {
+      "value": 124.1,
+      "unit": "K",
+      "state": "DERIVED",
+      "source": "由 H=61.2 kN 反算 H/(EAα)",
+      "confirmed": true
+    }
+  },
+  "insulators": [
+    {
+      "support": {
+        "value": 1,
+        "state": "GIVEN",
+        "source": "示例：第 2 个支点（s=320 m）挂悬垂串",
+        "locator": "示例图"
+      },
+      "length": {
+        "value": 4.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "500 kV 单串 I 型串长",
+        "confirmed": true
+      },
+      "area": {
+        "value": 0.0012,
+        "unit": "m2",
+        "state": "ASSUMED",
+        "source": "串等效截面积",
+        "confirmed": true
+      }
+    }
+  ],
+  "ice": {
+    "enabled": {
+      "value": true,
+      "state": "GIVEN",
+      "source": "示例：带覆冰工况"
+    },
+    "kg_per_m": {
+      "value": 4.1,
+      "unit": "kg/m",
+      "state": "ASSUMED",
+      "source": "等效覆冰线质量",
+      "confirmed": true
+    }
+  },
+  "damping": {
+    "alpha": {
+      "value": 0.06,
+      "unit": "1/s",
+      "state": "ASSUMED",
+      "source": "ζ≈α/(4π/T_d) 反算",
+      "confirmed": true
+    }
+  },
+  "analysis": {
+    "type": "transient",
+    "t_end": {
+      "value": 3.0,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "覆盖首峰与首—二峰间隔",
+      "confirmed": true
+    },
+    "dt": {
+      "value": 0.001,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "1 ms 积分步",
+      "confirmed": true
+    },
+    "unload": {
+      "target": "ice",
+      "s_from": {
+        "value": 310.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "第 2 个支点左侧 10 m（弧长坐标）",
+        "confirmed": true
+      },
+      "s_to": {
+        "value": 330.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "第 2 个支点右侧 10 m",
+        "confirmed": true
+      }
+    }
+  }
+}

@@ -120,6 +120,15 @@ def load_spec(path, ledger=None):
     if len(geo["supports_y"]) != len(geo["spans"]) + 1:
         raise SystemExit("geometry.supports_y 的长度必须等于 spans 数 + 1")
 
+    bear = geo.pop("bearings", geo.pop("bearing", 0.0))
+    if isinstance(bear, (int, float)):
+        bear = [float(bear)] * len(geo["spans"])
+    else:
+        bear = [float(b) for b in bear]
+    if len(bear) != len(geo["spans"]):
+        raise SystemExit("geometry.bearings 的个数必须等于 spans 数（每档一个方位角）")
+    geo["bearings"] = bear
+
     mat = spec.setdefault("material", {})
     for k, v in (("E", 7.0e10), ("rho", 3200.0), ("alpha", 1.2e-5), ("area", 6.0e-4), ("nu", 0.3)):
         mat.setdefault(k, v)
@@ -150,44 +159,59 @@ def build_geometry(spec):
     spans = geo["spans"]
     ys = [float(v) for v in geo["supports_y"]]
     sags = geo["sag"]
+    bears = [float(b) for b in geo.get("bearings", [0.0] * len(spans))]
 
     nodes, elems = [], []
     nid = eid = 0
-    x_cursor = 0.0
+    x_cursor = z_cursor = s_cursor = 0.0
     sup_ids = []
 
     for si, L in enumerate(spans):
         nseg = max(2, int(round(L / dx)))
         f, y0, y1 = float(sags[si]), ys[si], ys[si + 1]
+        b = math.radians(bears[si])
+        ux, uz = math.cos(b), math.sin(b)   # 水平走向单位向量；远高（Y）不受方位影响
         first_new = len(nodes)
         for j in range(0 if si == 0 else 1, nseg + 1):
             t = j / nseg
             nid += 1
-            nodes.append({"id": nid, "x": x_cursor + L * t,
+            nodes.append({"id": nid,
+                          "x": x_cursor + L * t * ux,
                           "y": y0 + (y1 - y0) * t - 4.0 * f * t * (1.0 - t),
-                          "z": 0.0, "role": "wire"})
+                          "z": z_cursor + L * t * uz,
+                          "s": s_cursor + L * t,      # 沿线路的弧长坐标（平面累计档距）
+                          "role": "wire"})
         own = nodes[first_new:]
-        for a, b in zip(own, own[1:]):
+        for a, b_ in zip(own, own[1:]):
             eid += 1
-            elems.append({"id": eid, "n1": a["id"], "n2": b["id"], "etype": 1, "role": "cable"})
+            elems.append({"id": eid, "n1": a["id"], "n2": b_["id"], "etype": 1, "role": "cable"})
         if si == 0:
             sup_ids.append(own[0]["id"])
         sup_ids.append(own[-1]["id"])
-        x_cursor += L
+        x_cursor += L * ux
+        z_cursor += L * uz
+        s_cursor += L
 
     top_ids = [None] * len(sup_ids)
     nmap = {n["id"]: n for n in nodes}
     for it in spec.get("insulators", []) or []:
-        xt = float(it["x"])
         lo = float(it.get("length", 3.0))
-        k = min(range(len(sup_ids)), key=lambda i: abs(nmap[sup_ids[i]]["x"] - xt))
-        wnode = nmap[sup_ids[k]]
-        if abs(wnode["x"] - xt) > max(dx * 2, 0.5):
-            raise SystemExit(f"insulators 的 x={xt} 不在任何支点附近（最近 {wnode['x']:.3f}）")
+        if "support" in it:
+            k = int(it["support"])
+            if not 0 <= k < len(sup_ids):
+                raise SystemExit(f"insulators.support={k} 越界（0~{len(sup_ids) - 1}）")
+        else:
+            st = float(it.get("s", it.get("x", 0.0)))
+            k = min(range(len(sup_ids)), key=lambda i: abs(nmap[sup_ids[i]]["s"] - st))
+            if abs(nmap[sup_ids[k]]["s"] - st) > max(dx * 2, 0.5):
+                raise SystemExit(f"insulators 的 s={st} 不在任何支点附近"
+                                 f"（最近支点 s={nmap[sup_ids[k]]['s']:.3f}）")
         if top_ids[k] is not None:
-            raise SystemExit(f"同一支点 x={xt} 重复定义悬垂串")
+            raise SystemExit(f"同一支点（第 {k + 1} 个）重复定义悬垂串")
+        wnode = nmap[sup_ids[k]]
         nid += 1
-        nodes.append({"id": nid, "x": wnode["x"], "y": wnode["y"], "z": 0.0, "role": "top"})
+        nodes.append({"id": nid, "x": wnode["x"], "y": wnode["y"], "z": wnode["z"],
+                      "s": wnode["s"], "role": "top"})
         top_ids[k] = nid
         wnode["y"] -= lo
         eid += 1
@@ -198,7 +222,8 @@ def build_geometry(spec):
 
 def cable_length(nodes, elems):
     nmap = {n["id"]: n for n in nodes}
-    return sum(math.hypot(nmap[e["n2"]]["x"] - nmap[e["n1"]]["x"],
+    return sum(math.hypot(math.hypot(nmap[e["n2"]]["x"] - nmap[e["n1"]]["x"],
+                                     nmap[e["n2"]]["z"] - nmap[e["n1"]]["z"]),
                           nmap[e["n2"]]["y"] - nmap[e["n1"]]["y"])
                for e in elems if e["role"] == "cable")
 
@@ -215,7 +240,9 @@ def gen(spec, outdir: Path):
     wire_nodes = [n for n in nodes if n["role"] == "wire"]
     Ltot = sum(geo["spans"])
     dx = float(geo["dx"])
-    mid_id = min(wire_nodes, key=lambda n: abs(n["x"] - Ltot / 2.0))["id"]
+    bears = [float(b) for b in geo.get("bearings", [0.0] * len(geo["spans"]))]
+    is3d = any(abs(b) > 1e-9 for b in bears)
+    mid_id = min(wire_nodes, key=lambda n: abs(n["s"] - Ltot / 2.0))["id"]
 
     ice = spec["ice"]
     ice_on = bool(ice.get("enabled")) and float(ice.get("kg_per_m", 0.0)) > 0
@@ -258,6 +285,10 @@ def gen(spec, outdir: Path):
     p(f"OUT_NODE     = {mid_id}")
     p(f"OUT_SUP_NODE = {sup_ids[0]}")
     p(f"OUT_SUP_LAST = {sup_ids[-1]}")
+    if is3d:
+        b0 = math.radians(bears[0])
+        p(f"OUT_SUP_COS  = {num(math.cos(b0))}   ! 首档方位角 {bears[0]:g}°：端部反力投影到档向")
+        p(f"OUT_SUP_SIN  = {num(math.sin(b0))}")
     files["params.mac"] = p.text()
 
     # ---------------- 01_model.mac ----------------
@@ -295,7 +326,8 @@ def gen(spec, outdir: Path):
     m()
     m("! ---- 节点 ----")
     for n in nodes:
-        m(f"N,{n['id']},{num(n['x'])},{num(n['y'])},0.0")
+        zt = "0.0" if abs(n["z"]) < 1e-12 else num(n["z"])
+        m(f"N,{n['id']},{num(n['x'])},{num(n['y'])},{zt}")
     m()
     m("! ---- 导线单元 ----")
     for e in cable:
@@ -405,7 +437,25 @@ def gen(spec, outdir: Path):
         tgt = un.get("target", "ice")
         if tgt == "ice" and not ice_mass:
             raise SystemExit("analysis.unload.target=ice 但 ice.enabled=false")
-        t = Buf("! 03_transient.mac  瞬态 + 按 X 区间卸载")
+        # 卸载带用弧长 s 定义，落成单元编号区间（编号沿线路单调，选中集合天然连续）
+        s_from = float(un.get("s_from", un.get("x_from", 0.0)))
+        s_to = float(un.get("s_to", un.get("x_to", Ltot)))
+        s_of = {n["id"]: n["s"] for n in nodes}
+        base = len(elems) + 1   # 覆冰 MASS21 元素紧跟导线/串单元创建，按 ice_mass 顺序连续编号
+        if tgt == "ice":
+            pairs = [(base + i, s_of[nid_]) for i, nid_ in enumerate(ice_mass)]
+            label = "MASS21 覆冰质量"
+        else:
+            pairs = [(e["id"], 0.5 * (s_of[e["n1"]] + s_of[e["n2"]])) for e in cable]
+            label = "LINK180 导线"
+        sel = sorted(i for i, sv in pairs if s_from - 1e-9 <= sv <= s_to + 1e-9)
+        if not sel:
+            raise SystemExit(f"卸载带 s∈[{s_from:g}, {s_to:g}] 内没有{label}单元，检查 analysis.unload 范围")
+        e0, e1 = sel[0], sel[-1]
+        if sel != list(range(e0, e1 + 1)):
+            raise SystemExit("卸载带在单元编号上不连续（s 区间跨了空档），请把范围改成连续一段")
+
+        t = Buf("! 03_transient.mac  瞬态 + 按弧长区间卸载")
         t("FINISH")
         t("/CLEAR,NOSTART")
         t(f"RESUME,{spec['name']}_static,db")
@@ -423,10 +473,17 @@ def gen(spec, outdir: Path):
         t("SOLVE")
         t()
         t("! ---- t=0+ 卸载 ----")
-        t(f"UNL_X1 = {num(float(un.get('x_from', 0.0)))}")
-        t(f"UNL_X2 = {num(float(un.get('x_to', Ltot)))}")
+        t(f"! 卸载带：沿线路弧长 s ∈ [{num(s_from)}, {num(s_to)}] m")
+        t(f"!        → {label}单元 {e0}~{e1}，共 {len(sel)} 个（编号沿线路单调，故为连续区间）")
+        t(f"UNL_S1 = {num(s_from)}")
+        t(f"UNL_S2 = {num(s_to)}")
+        t(f"UNL_E1 = {e0}")
+        t(f"UNL_E2 = {e1}")
+        t(f"UNL_N  = {len(sel)}          ! 应等于下列 ESEL 后的 COUNT，不等就是编号映射错位")
         t(f"CMSEL,S,{'E_ICE' if tgt == 'ice' else 'E_CABLE'}")
-        t("ESEL,R,CENT,X,UNL_X1,UNL_X2")
+        t("ESEL,R,ELEM,,UNL_E1,UNL_E2")
+        t("*GET,N_UNL,ELEM,0,COUNT")
+        t("*STATUS,N_UNL          ! 应等于 UNL_N；不等说明单元编号映射错位，先停")
         t("EKILL,ALL")
         t("ALLSEL                  ! 必须：否则下一轮只解子集")
         t("! 手册：被杀单元不进总质量矩阵；节点力模拟的重量不随 EKILL 消失，须手动 FDELE")
@@ -453,15 +510,25 @@ def gen(spec, outdir: Path):
     q("/POST1")
     q("*GET,NSET_NUM,ACTIVE,0,SET,NSET")
     q("*CFOPEN,out_time,CSV")
-    q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N'")
-    q("(A8,',',A8,',',A8)")
+    if is3d:
+        q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N','RF_H_N'")
+        q("(A8,',',A8,',',A8,',',A8)")
+    else:
+        q("*VWRITE,'TIME_s','UY_MID_m','RF_X1_N'")
+        q("(A8,',',A8,',',A8)")
     q("SET,FIRST")
     q("*DO,II,1,NSET_NUM")
     q("  *GET,TT,ACTIVE,0,SET,TIME")
     q("  *GET,UYV,NODE,OUT_NODE,U,Y")
     q("  *GET,RFV,NODE,OUT_SUP_NODE,F,X")
-    q("  *VWRITE,TT,UYV,RFV")
-    q("  (E16.8,',',E16.8,',',E16.8)")
+    if is3d:
+        q("  *GET,RFZ,NODE,OUT_SUP_NODE,F,Z")
+        q("  RFH = RFV*OUT_SUP_COS + RFZ*OUT_SUP_SIN")
+        q("  *VWRITE,TT,UYV,RFV,RFH")
+        q("  (E16.8,',',E16.8,',',E16.8,',',E16.8)")
+    else:
+        q("  *VWRITE,TT,UYV,RFV")
+        q("  (E16.8,',',E16.8,',',E16.8)")
     q("  SET,NEXT")
     q("*ENDDO")
     q("*CFCLOS")

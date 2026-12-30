@@ -39,9 +39,11 @@ def build(spec, src_name):
         "units": units,
         "coordinate_systems": [{"id": "CSYS0", "type": "cartesian",
                                 "note": "全局直角坐标系，竖向为 Y，Z 为横向"}],
-        "nodes": [{"id": f"N{n['id']}", "xyz": [round(n["x"], 6), round(n["y"], 6), 0.0],
+        "nodes": [{"id": f"N{n['id']}",
+                   "xyz": [round(n["x"], 6), round(n["y"], 6), round(n["z"], 6)],
                    "role": n["role"],
-                   "evidence": ev(f"{src_name}:geometry（抛物线 y=y0+(y1-y0)t-4f·t(1-t)）")}
+                   "evidence": ev(f"{src_name}:geometry（水平沿方位角走弦，竖向 y=y0+(y1-y0)t-4f·t(1-t)）",
+                                  region=f"s={n['s']:.3f} m")}
                   for n in nodes],
         "members": [{"id": f"E{e['id']}", "node_i": f"N{e['n1']}", "node_j": f"N{e['n2']}",
                      "role": e["role"],

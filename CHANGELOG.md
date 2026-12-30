@@ -3,6 +3,30 @@
 版本号写在 `SKILL.md` 的 frontmatter（`metadata.version:`），打包时由 `scripts/build_package.py` 读出来，
 所以版本只有一处来源，不要在别处再写一份。
 
+## 2.2.0 — 2026-12-30
+
+**空间（三维折线）几何**
+- `gen_apdl.py` 支持 `geometry.bearings`（每档方位角 deg，自 +X 向 +Z 转）：节点水平坐标沿折线走弦
+  `x=x₀+L·cosθ, z=z₀+L·sinθ`，竖向仍为 −Y，弧垂公式不变；每节点带弧长坐标 `s`。
+  方位角全 0 时 `01_model.mac` 与 2.1.0 **逐字节相同**（已对拍验证）。
+- 卸载带改为按弧长：`analysis.unload.s_from/s_to`（`x_from/x_to` 为等价旧名）。生成时把 s 区间换算成
+  **连续单元编号区间** `UNL_E1~UNL_E2`，宏里用 `ESEL,R,ELEM,,…` 选取，取代原来对折线失效的
+  `ESEL,R,CENT,X`；并写出 `UNL_N` 期望单元数，运行后与 `*GET,…COUNT` 对账（编号映射错位会立刻不符）。
+- `insulators[].support` 按支点序号挂串（三维下推荐），`x`/`s` 仍兼容；`mid_id` 与 `cable_length`
+  改用弧长/含 Z 的斜距。
+- 三维时端部反力多输出一列 `RF_H_N`（端部反力投影到首档方位角），`params.mac` 给 `OUT_SUP_COS/SIN`。
+- `model_check.py` 新增两项：**三维走向**（档向、相邻转角、端点平面位置、水平投影 vs 档距和；
+  单档折返 >90° 判 BLOCK，>60° 转角告警）与**卸载带范围**（`s` 是否落在 `[0, ΣL]`、起止是否反）；
+  同时修掉一个假通过：`insulators` 用 `support` 写法时，串位检查原先按缺省 `x=0` 误判 PASS。
+- `spec2model.py` 节点 `xyz` 写真 Z，evidence 里带 `s`。
+- 新算例 `assets/specs/three_span_turn_ice.json`（320+410+280 m、方位 0°/+28°/−15°、4 m 悬垂串、
+  4.1 kg/m 覆冰、20 m 卸载带），preflight `PASS 21 项 / BLOCK 0`。
+- 回归加 **R12**：z 真非零（192.5 m）、弧长守恒 1010.0/1010.0 m、支点落在折线上、卸载带为连续单元区间、
+  二维算例仍严格平面。现为 `FAIL 0 / PASS 8 / SKIP 3`。
+- 文档：`spec-schema.md` 补 `bearings`/`support`/`s_from` 三处定义与旧名等价关系；
+  `vision-extraction.md` 补"平面图读转角/方位角"；`modeling-conventions.md` 红线加第 14 条
+  （三维走向必须来自标注，不许默认 0）。
+
 ## 2.1.0 — 2026-12-30
 
 **打包与分发**

@@ -11,6 +11,7 @@
 """
 import argparse
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -96,6 +97,47 @@ def main():
     case("R04", "覆冰索（200 m + 冰质量）", "single_span_ice.json", work)
     case("R06", "瞬态卸载（同 R04，含 03_transient）", "single_span_ice.json", work)
     case("R08", "多跨 + 绝缘子串拓扑（235+300 m）", "two_span_insulator_ice.json", work)
+
+    # R12 三维折线：z 真非零、弧长守恒、卸载带落成连续单元区间、二维仍为平面
+    spec3 = ROOT / "assets" / "specs" / "three_span_turn_ice.json"
+    out3 = work / "R12"
+    out3.mkdir(parents=True, exist_ok=True)
+    r1 = run([PY, str(ROOT / "scripts" / "model_check.py"), str(spec3), "--out", str(out3 / "pf.json")])
+    r2 = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(spec3), "-o", str(out3), "--strict", "--check"])
+    if r1.returncode != 0 or r2.returncode != 0:
+        rec("R12", "三维折线（转角线路）", False,
+            f"model_check rc={r1.returncode} / gen rc={r2.returncode}")
+    else:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from gen_apdl import build_geometry, load_spec
+        sp = load_spec(spec3)
+        nodes, elems, _sup, _top = build_geometry(sp)
+        spans = sp["geometry"]["spans"]
+        bears = sp["geometry"]["bearings"]
+        zmax = max(abs(n["z"]) for n in nodes)
+        s_end = max(n["s"] for n in nodes)
+        # 支点坐标必须落在方位角折线上
+        ok_chain = True
+        x = z = 0.0
+        sup_s = {round(n["s"], 6): (n["x"], n["z"]) for n in nodes if n["role"] == "wire"}
+        s_acc = 0.0
+        for L, b in zip(spans, bears):
+            x += L * math.cos(math.radians(b))
+            z += L * math.sin(math.radians(b))
+            s_acc += L
+            got = sup_s.get(round(s_acc, 6))
+            if got and (abs(got[0] - x) > 1e-6 or abs(got[1] - z) > 1e-6):
+                ok_chain = False
+        mac = (out3 / "03_transient.mac").read_text(encoding="utf-8")
+        cont = "ESEL,R,ELEM,,UNL_E1,UNL_E2" in mac and "UNL_N  =" in mac
+        # 二维算例一个 z 都不许动
+        sp2 = load_spec(ROOT / "assets" / "specs" / "two_span_insulator_ice.json")
+        n2, _e2, _s2, _t2 = build_geometry(sp2)
+        flat2 = all(abs(n["z"]) < 1e-12 for n in n2)
+        ok = zmax > 1.0 and abs(s_end - sum(spans)) < 1e-6 and cont and ok_chain and flat2
+        rec("R12", "三维折线（转角线路）", ok,
+            f"z_max={zmax:.1f} m；弧长 {s_end:.1f}/{sum(spans):.1f} m；"
+            f"支点落在折线上={ok_chain}；卸载区间={cont}；二维仍平面={flat2}")
 
     # lint 反例：MASS21 缺 KEYOPT(3) 必须被拦下
     bad = work / "bad_mass21.mac"
