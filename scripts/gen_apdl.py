@@ -49,7 +49,14 @@ class Buf:
         return "\n".join(self.lines).rstrip() + "\n"
 
 
-STATES = ("GIVEN", "DERIVED", "ASSUMED", "UNKNOWN")
+STATES = ("EXPLICIT", "GIVEN", "DERIVED", "INFERRED", "ASSUMED", "UNKNOWN")
+STATE_ALIAS = {"GIVEN": "EXPLICIT"}
+NEED_CONFIRM = ("ASSUMED", "INFERRED")
+
+
+def _auto_conf(state):
+    return {"EXPLICIT": "high", "DERIVED": "high", "INFERRED": "medium",
+            "ASSUMED": "not_applicable", "UNKNOWN": "low"}.get(state, "not_applicable")
 
 
 def flatten(obj, ledger, path=""):
@@ -62,9 +69,13 @@ def flatten(obj, ledger, path=""):
                 state = "ASSUMED"
             if state not in STATES:
                 raise SystemExit(f"{path}: state='{state}' 非法，只能是 {'/'.join(STATES)}")
+            state = STATE_ALIAS.get(state, state)
             ledger.append({"path": path, "state": state, "value": val,
                            "unit": obj.get("unit", ""), "source": obj.get("source", ""),
                            "locator": obj.get("locator", ""),
+                           "confidence": obj.get("confidence") or _auto_conf(state),
+                           "rationale": obj.get("rationale", ""),
+                           "impact": obj.get("impact_if_wrong", ""),
                            "confirmed": bool(obj.get("confirmed", False))})
             return flatten(val, ledger, path) if isinstance(val, (dict, list)) else val
         return {k: flatten(v, ledger, f"{path}.{k}" if path else k) for k, v in obj.items()}
@@ -72,7 +83,8 @@ def flatten(obj, ledger, path=""):
         return [flatten(v, ledger, f"{path}[{i}]") for i, v in enumerate(obj)]
     if isinstance(obj, (int, float)):
         ledger.append({"path": path, "state": "UNMARKED", "value": obj, "unit": "",
-                       "source": "", "locator": "", "confirmed": False})
+                       "source": "", "locator": "", "confidence": "not_applicable",
+                       "rationale": "", "impact": "", "confirmed": False})
     return obj
 
 
@@ -82,11 +94,12 @@ def gate_provenance(ledger, strict):
     if unknown:
         lines = "\n".join(f"  - {r['path']}（{r['locator'] or '图上未给出'}）" for r in unknown)
         raise SystemExit("以下字段标记为 UNKNOWN，图上没有也推不出，必须先补资料：\n" + lines)
-    assumed = [r for r in ledger if r["state"] == "ASSUMED" and not r["confirmed"]]
-    n_assumed_all = sum(1 for r in ledger if r["state"] == "ASSUMED")
+    assumed = [r for r in ledger if r["state"] in NEED_CONFIRM and not r["confirmed"]]
     if strict and assumed:
-        lines = "\n".join(f"  - {r['path']} = {r['value']}  ← {r['source'] or '无出处'}" for r in assumed)
-        raise SystemExit("--strict：以下 ASSUMED 字段未确认（spec 里加 \"confirmed\": true 或补资料）：\n" + lines)
+        lines = "\n".join(f"  - [{r['state']}] {r['path']} = {r['value']}  ← {r['source'] or '无出处'}"
+                          for r in assumed)
+        raise SystemExit("--strict：以下 ASSUMED/INFERRED 字段未确认"
+                         "（spec 里加 \"confirmed\": true 或补资料）：\n" + lines)
     unmarked = [r for r in ledger if r["state"] == "UNMARKED"]
     if strict and unmarked:
         lines = "\n".join(f"  - {r['path']} = {r['value']}" for r in unmarked[:20])
@@ -485,13 +498,29 @@ def main(argv=None):
     files["provenance.json"] = json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
     (out / "provenance.json").write_text(files["provenance.json"], encoding="utf-8")
 
-    n_given = sum(1 for r in ledger if r["state"] == "GIVEN")
-    n_derived = sum(1 for r in ledger if r["state"] == "DERIVED")
-    n_conf = sum(1 for r in ledger if r["state"] == "ASSUMED" and r["confirmed"])
-    print(f"\n出处核对：GIVEN {n_given}、DERIVED {n_derived}、ASSUMED {n_conf}（已确认）"
-          f"+{len(assumed)}（未确认）、UNMARKED {len(unmarked)}（明细见 {out}/provenance.json）")
+    # 证据台账（列与 templates/evidence_ledger.csv 一致）
+    def esc(v):
+        return '"' + str(v).replace('"', '""') + '"' if any(c in str(v) for c in ',"\n') else str(v)
+
+    rows = ["item_id,entity_type,value,unit,status,source_image,source_region,"
+            "confidence,derivation_or_rationale,impact_if_wrong"]
+    for r in ledger:
+        rows.append(",".join(esc(x) for x in (
+            r["path"], r["path"].split(".")[0].split("[")[0], r["value"], r["unit"],
+            r["state"], r["source"], r["locator"], r["confidence"],
+            r["rationale"] or ("由源值推算" if r["state"] == "DERIVED" else ""),
+            r["impact"])))
+    files["evidence_ledger.csv"] = "\n".join(rows) + "\n"
+    (out / "evidence_ledger.csv").write_text(files["evidence_ledger.csv"], encoding="utf-8")
+
+    def cnt(st):
+        return sum(1 for r in ledger if r["state"] == st)
+    print(f"\n出处核对：EXPLICIT {cnt('EXPLICIT')}、DERIVED {cnt('DERIVED')}、"
+          f"INFERRED {cnt('INFERRED')}、ASSUMED {cnt('ASSUMED')}（其中待确认 {len(assumed)}）、"
+          f"UNMARKED {len(unmarked)}")
+    print(f"  明细：{out}/provenance.json、{out}/evidence_ledger.csv")
     for r in assumed:
-        print(f"  [ASSUMED 待确认] {r['path']} = {r['value']}  ← {r['source'] or '未填出处'}")
+        print(f"  [{r['state']} 待确认] {r['path']} = {r['value']}  ← {r['source'] or '未填出处'}")
 
     print(f"生成到 {out}/")
     for name in sorted(files):

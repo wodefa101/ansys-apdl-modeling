@@ -9,10 +9,14 @@
     质量对账           导线自重 + 覆冰总量，覆冰占比
     悬挂串             串位是否落在支点、串长是否超过垂度
 
+除打印外，还会在 spec 同目录写 `preflight_report.json`（契约见 runtime/preflight_contract.md）：
+`status` 取 PASS / WARN / BLOCK，逐项带 check id、实体、说明。
+
 用法:
     python3 model_check.py spec.json
-    python3 model_check.py spec.json --strict   # WARN 也算不通过
-退出码: 有 FAIL（或 --strict 下有 WARN）为 1
+    python3 model_check.py spec.json --strict        # WARN 也算不通过
+    python3 model_check.py spec.json --out 路径.json  # 指定报告输出
+退出码: 有 BLOCK（或 --strict 下有 WARN）为 1
 """
 import argparse
 import json
@@ -172,6 +176,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="规格级模型自检")
     ap.add_argument("spec")
     ap.add_argument("--strict", action="store_true", help="WARN 也算不通过")
+    ap.add_argument("--out", default=None, help="preflight_report.json 输出路径")
     args = ap.parse_args(argv)
 
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
@@ -182,8 +187,29 @@ def main(argv=None):
         print(f"[{mark}] {item:14s} {detail}")
     nf = sum(1 for r in rows if r[0] == "FAIL")
     nw = sum(1 for r in rows if r[0] == "WARN")
-    print(f"\nFAIL {nf} 项，WARN {nw} 项，PASS {len(rows)-nf-nw} 项")
-    print("判读：FAIL 必须改规格；WARN 要写下接受它的理由，别默认忽略。")
+    print(f"\nBLOCK {nf} 项，WARN {nw} 项，PASS {len(rows)-nf-nw} 项")
+    print("判读：BLOCK 必须改规格；WARN 要写下接受它的理由，别默认忽略。")
+
+    import re as _re
+
+    def slug(t):
+        return _re.sub(r"[^A-Za-z0-9]+", "-", t).strip("-").upper() or "CHECK"
+
+    status = "BLOCK" if nf else ("WARN" if nw else "PASS")
+    report = {
+        "status": status,
+        "spec": str(Path(args.spec).resolve()),
+        "generated_by": "model_check.py",
+        "contract": "runtime/preflight_contract.md",
+        "checks": [{"id": slug(item), "item": item,
+                    "level": {"PASS": "PASS", "WARN": "WARN", "FAIL": "BLOCK"}[level],
+                    "detail": detail} for level, item, detail in rows],
+        "counts": {"block": nf, "warn": nw, "pass": len(rows) - nf - nw},
+    }
+    out = Path(args.out) if args.out else Path(args.spec).resolve().parent / "preflight_report.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"报告：{out}")
     return 1 if nf or (args.strict and nw) else 0
 
 

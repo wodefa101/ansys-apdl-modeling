@@ -2,7 +2,7 @@
 
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
 
-重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、推断的、读不出的，四类信息分开管理；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
+重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、由图形推得的、经验假设的、读不出的，五类信息分开管理并逐条落台账；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
 
 ## 它解决什么
 
@@ -19,15 +19,41 @@ python3 scripts/model_check.py assets/specs/single_span_ice.json
 # 2 生成成套宏 + 静态检查（--strict 要求每个数都标出处）
 python3 scripts/gen_apdl.py assets/specs/single_span_ice.json -o run/case1 --strict --check
 
+# 2b（可选）参数化规格 → 规范模型 model.json，按 JSON Schema 校验
+python3 scripts/spec2model.py assets/specs/single_span_ice.json -o run/case1 --validate
+
 # 3 跑（先 --dry-run 看命令）
 python3 scripts/run_ansys.py run/case1/run.mac --dry-run
 python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192
 
 # 4 结果自检
 python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY_MID_m
+
+# 改动脚本后：全链路回归（不需要 ANSYS）
+python3 tests/run_regression.py
 ```
 
-生成物：`params.mac` / `01_model.mac` / `02_static.mac` / `03_transient.mac` / `04_post.mac` / `run.mac` / `provenance.json`。`run.mac` 是唯一入口。
+生成物：`params.mac` / `01_model.mac` / `02_static.mac` / `03_transient.mac` / `04_post.mac` / `run.mac` /
+`spec_used.json` / `provenance.json` / `evidence_ledger.csv` / `preflight_report.json` / `run_manifest.json`。
+`run.mac` 是唯一入口，删掉结果文件后一条命令能重跑。
+
+## 两条机器闸门
+
+不是"我觉得检查过了"，是**有文件可查**：
+
+| 闸门 | 谁写 | 内容 |
+|---|---|---|
+| `preflight_report.json` | `model_check.py` | `status` = `PASS` / `WARN` / `BLOCK`，逐项 check id、实体、说明（契约 `runtime/preflight_contract.md`） |
+| `run_manifest.json` | `run_ansys.py` | 状态机 `NOT_CONFIGURED`/`READY`/`RUNNING`/`COMPLETED`/`FAILED`/`TIMEOUT`/`CANCELLED`/`NOT_EXECUTED`，含 deck 与 spec 的 sha256、结果文件清单（契约 `runtime/adapter_contract.md`）。**返回码 0 不等于 COMPLETED** |
+
+## 两层模型
+
+| 层 | 文件 | 作用 |
+|---|---|---|
+| L2 参数化 | `spec.json` | 人写：档距、垂度、材料、冰载等可追溯的量，几何由生成器算 |
+| L1 规范 | `model.json` | `spec2model.py` 生成：显式节点表 / 单元连接表 / 约束 / 质量 + 每条证据，`schemas/model_spec.schema.json` 可校验 |
+
+改几何改 L2；要查"到底建了哪些节点单元、每个量凭什么"看 L1。
 
 ## 有工程图的时候
 
@@ -38,15 +64,25 @@ cp assets/brief_template.md case1_brief.md   # 按 references/vision-extraction.
 python3 scripts/brief_lint.py case1_brief.md # 不通过不许写规格
 ```
 
-每个量带状态：`GIVEN`（图上明确）/ `DERIVED`（由 GIVEN 算出）/ `ASSUMED`（工程推断，须确认）/ `UNKNOWN`（读不出，必须问人）。`UNKNOWN` 会让 `gen_apdl.py` 报错退出。
+每个量带五态之一：
+
+| 状态 | 含义 | 生成器行为 |
+|---|---|---|
+| `EXPLICIT` | 图上明确标注（`GIVEN` 为别名） | 直接用 |
+| `DERIVED` | 由 EXPLICIT 按公式算出 | 直接用，记台账 |
+| `INFERRED` | 由图形关系推得（如两端铰符号 → 铰接） | 未 `confirmed` 则告警，`--strict` 拒绝 |
+| `ASSUMED` | 工程经验取值，须写 `impact_if_wrong` | 同上 |
+| `UNKNOWN` | 读不出 | 报错退出，转成问题问人 |
+
+台账落 `evidence_ledger.csv`，每行能追到"图哪一块 / 哪条规范 / 哪个公式"。
 
 ## 六道门
 
 | # | 门 | 过关判据 |
 |---|---|---|
 | 1 | 取证 | `brief_lint` 通过，`UNKNOWN` 全转成问题 |
-| 2 | 规格 | `model_check` FAIL=0，`gen --strict` 通过 |
-| 3 | 生成 | lint 0 ERROR，人工抽看截面/约束/覆冰/卸载四段 |
+| 2 | 规格 | `model_check` BLOCK=0，`gen --strict` 通过 |
+| 3 | 生成 | `spec2model` schema 通过，lint 0 ERROR，人工抽看截面/约束/覆冰/卸载四段 |
 | 4 | 静力 | 竖向支反力对账 `ERR_W < 1%`，垂度差 <2% |
 | 5 | 动力 | t=0 = 静力终态，卸载质量守恒，CSV 行数=子步数 |
 | 6 | 交付 | 指标带 RAW/CALC 标记，已知问题与待验证单列 |
@@ -54,9 +90,14 @@ python3 scripts/brief_lint.py case1_brief.md # 不通过不许写规格
 ## 目录
 
 ```
-SKILL.md            指挥层：六道门、症状路由、硬纪律
-scripts/            gen_apdl / model_check / brief_lint / apdl_lint / run_ansys / csv_selfcheck
-references/         单元与截面、网格与边界、求解控制、后处理导出、索结构、错误指纹库、命令页码
+SKILL.md            指挥层：六道门 ↔ Stage A–K、症状路由、硬纪律
+scripts/            gen_apdl / spec2model / model_check / brief_lint / apdl_lint / run_ansys / csv_selfcheck
+schemas/            model_spec.schema.json（L1 规范模型 JSON Schema）
+runtime/            preflight_contract.md、adapter_contract.md（两道机器闸门的契约）
+templates/          evidence_ledger.csv、run_manifest.json（台账与运行清单字段）
+tests/              acceptance_matrix.md（R01–R09 用例清单）、run_regression.py（可执行回归）
+prompts/            读图抽取 / APDL 生成 / 力学复核 三个提示词
+references/         单元与截面、网格与边界、求解控制、后处理导出、索结构、错指纹库、力学理想化、拓扑几何、版本兼容、验证确认、命令页码
 workflows/          01 图→任务书 … 06 诊断与修正
 assets/             任务书模板、交付报告模板、三份示例规格
 examples/           一份填完的任务书示例
@@ -77,7 +118,8 @@ examples/           一份填完的任务书示例
 
 - 单元级 KEYOPT 编号、实常数顺序、`SMISC` 项号缺权威依据（Command Reference 不含这些），文档里统一标注"查 Element Reference，勿凭记忆写"。
 - 错误指纹库中标注 `COMMUNITY` 的条目需逐条复现后才可当结论。
-- 示例规格未在真 ANSYS 上端到端跑过（只过了 lint 与规格自检）。
+- 示例规格未在真 ANSYS 上端到端跑过（只过了 lint、规格自检与 schema 校验）。
+- 生成器模板内置抛物线找形与"耐张端三向固定 / 中间支点有串只固定串顶"约定，与别的工程习惯不同的要手改。
 
 ## License
 

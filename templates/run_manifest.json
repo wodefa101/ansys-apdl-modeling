@@ -1,0 +1,15 @@
+{
+  "run_id": "REPLACE_ME",
+  "status": "NOT_EXECUTED",
+  "mapdl_release": "AUTO_DETECT",
+  "python_version": null,
+  "pymapdl_version": null,
+  "platform": null,
+  "model_spec_sha256": null,
+  "apdl_sha256": null,
+  "start_time": null,
+  "end_time": null,
+  "exit_code": null,
+  "result_files": [],
+  "notes": []
+}

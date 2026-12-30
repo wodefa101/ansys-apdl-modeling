@@ -6,6 +6,8 @@
   2. 拼出 ansys -b -m <mem> -np <np> -j <job> -i <mac> -o <job>.out
   3. --dry-run 只打印命令；否则执行
   4. 跑完扫 .out：ERROR 行、位移超限、近零/负主元、未收敛提示，给摘要
+  5. 每次运行都写 run_manifest.json（契约见 runtime/adapter_contract.md）：状态、退出码、
+     时间、deck 与 spec 的 sha256、结果文件清单。失败也写，且不写 COMPLETED。
 
 用法:
     python3 run_ansys.py job.mac --dry-run
@@ -13,6 +15,9 @@
 退出码: 日志中有 *** ERROR *** 或命令返回非 0 时为 1。
 """
 import argparse
+import datetime
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -28,6 +33,37 @@ KEY_PATTERNS = [
     ("未收敛", re.compile(r"solution not converged|not converged|bisection", re.I)),
     ("单元畸变", re.compile(r"negative jacobian|distorted|excessive distortion", re.I)),
 ]
+
+
+def sha256(path: Path):
+    if not path.is_file():
+        return None
+    h = hashlib.sha256()
+    h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def write_manifest(workdir: Path, mac: Path, status, exit_code, log: Path, notes, t0=None):
+    """写 run_manifest.json：状态必须如实，未执行就是 NOT_EXECUTED。"""
+    m = {
+        "run_id": f"{mac.stem}-{datetime.datetime.now():%Y%m%dT%H%M%S}",
+        "status": status,
+        "mapdl_release": os.environ.get("ANSYS_EXE", "ansys222"),
+        "python_version": sys.version.split()[0],
+        "platform": sys.platform,
+        "model_spec_sha256": sha256(workdir / "spec_used.json"),
+        "apdl_sha256": sha256(mac),
+        "start_time": (t0 or datetime.datetime.now()).isoformat(timespec="seconds"),
+        "end_time": datetime.datetime.now().isoformat(timespec="seconds"),
+        "exit_code": exit_code,
+        "result_files": sorted(p.name for p in workdir.glob("out_*.csv")),
+        "log": log.name if log.is_file() else None,
+        "notes": notes,
+    }
+    out = workdir / "run_manifest.json"
+    out.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"运行清单: {out}  （status={status}）")
+    return m
 
 
 def ascii_ok(path: Path) -> bool:
@@ -100,6 +136,7 @@ def main(argv=None):
 
     if args.dry_run:
         print("\n(dry-run) 未执行。去掉 --dry-run 即真正求解。")
+        write_manifest(workdir, mac, "NOT_EXECUTED", None, log, ["dry-run：命令已生成，未调用求解器"])
         return 0
 
     if shutil.which(args.exe) is None and not Path(args.exe).is_file():
@@ -107,14 +144,20 @@ def main(argv=None):
               f"用 --exe 指定完整路径，或设置环境变量 ANSYS_EXE。")
         return 1
 
+    t0 = datetime.datetime.now()
     proc = subprocess.run(cmd, cwd=str(workdir))
     print(f"\n返回码: {proc.returncode}")
     errs, warns, hits = scan_log(log)
 
     if proc.returncode != 0 or errs:
+        write_manifest(workdir, mac, "FAILED", proc.returncode, log,
+                       [f"ERROR 行 {errs} 条"] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0)
         print("\n结论: 本次求解不能直接使用。先按 references/solution-control.md 排查，"
               "不要因为返回码 0 就认为成功。")
         return 1
+    write_manifest(workdir, mac, "COMPLETED", proc.returncode, log,
+                   ["日志无 ERROR；尚需支反力对账与初始条件继承核对，未做工程验证"
+                    ] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0)
     print("\n结论: 日志无 ERROR。下一步核对支反力/自重对账与初始条件继承，"
           "再进入后处理。")
     return 0
