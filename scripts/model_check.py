@@ -104,14 +104,22 @@ def run(spec):
         else:
             add("PASS", "多跨垂度比", f"各跨 f/L² 偏差 ≤ {abs(worst[1]-1)*100:.1f}%，符合同 H 条件")
 
-    # 支点高差
+    # 支点高差：判据是"斜抛物线近似是否还成立"，不是"会不会向上拱"
+    # （y=y0+(y1-y0)t-4ft(1-t) 对任意 f>0 都恒在弦下方，不存在上拱；f 太小才是张力过高，由第 3 节查）
     if len(ys) == len(spans) + 1:
         for i, L in enumerate(spans):
             dy = ys[i + 1] - ys[i]
-            if abs(dy) > 2.0 * sags[i]:
-                add("FAIL", f"跨{i+1} 支点高差", f"Δy={dy:g} m 超过 2×垂度 {2*sags[i]:g} m，索可能向上拱")
+            sl = abs(dy) / L
+            cosb = L / math.hypot(L, dy)
+            if sl > 0.25:
+                add("FAIL", f"跨{i+1} 支点高差", f"Δy={dy:g} m（坡降 {sl*100:.0f}% > 25%），"
+                                    "斜抛物线误差 >3%，这一档要按悬链线或分段重算")
+            elif sl > 0.12:
+                add("WARN", f"跨{i+1} 支点高差", f"Δy={dy:g} m（坡降 {sl*100:.0f}%），"
+                                    f"1/cosβ={1/cosb:.4f}：竖向弧垂宜含此修正，档中形状用抛物线近似误差约 "
+                                    f"{(1/cosb-1)*100:.1f}%")
             else:
-                add("PASS", f"跨{i+1} 支点高差", f"Δy={dy:g} m")
+                add("PASS", f"跨{i+1} 支点高差", f"Δy={dy:g} m（坡降 {sl*100:.0f}%），斜抛物线近似适用")
 
     # ---------- 2b 三维走向（每档方位角 / 转角） ----------
     bear_raw = geo.get("bearings", geo.get("bearing", 0.0))

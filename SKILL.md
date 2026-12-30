@@ -3,7 +3,7 @@ name: ansys-apdl-modeling
 description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、结构图、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.2.0
+  version: 2.2.1
   scope: cable-and-truss-structures
 ---
 

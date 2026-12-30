@@ -139,6 +139,21 @@ def main():
             f"z_max={zmax:.1f} m；弧长 {s_end:.1f}/{sum(spans):.1f} m；"
             f"支点落在折线上={ok_chain}；卸载区间={cont}；二维仍平面={flat2}")
 
+    # R13 有悬垂串的算例：弦长求和必须与抛物线弧长理论值一致（防"端点被下拉、末段被拉长"复发）
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gen_apdl import build_geometry as _bg
+    from gen_apdl import cable_length as _cl
+    from gen_apdl import load_spec as _ls
+    sp2 = _ls(ROOT / "assets" / "specs" / "two_span_insulator_ice.json")
+    n2, e2, _s2, _t2 = _bg(sp2)
+    arc = _cl(n2, e2)
+    theo = sum(L * (1.0 + 8.0 / 3.0 * (f / L) ** 2)
+               for L, f in zip(sp2["geometry"]["spans"], sp2["geometry"]["sag"]))
+    dev = abs(arc - theo) / theo
+    rec("R13", "有串算例：弧长/自重不被端点下拉污染", dev < 0.005,
+        f"弦长和 {arc:.2f} m vs 理论弧长 {theo:.2f} m，偏差 {dev*100:.2f}%"
+        + ("" if dev < 0.005 else "；端点被直接下拉会造成折角与额外长度"))
+
     # lint 反例：MASS21 缺 KEYOPT(3) 必须被拦下
     bad = work / "bad_mass21.mac"
     bad.write_text("PREP7\nET,2,MASS21\nR,1,10\nTYPE,2\nREAL,1\nE,1\n", encoding="utf-8")

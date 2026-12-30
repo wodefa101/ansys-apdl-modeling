@@ -154,12 +154,39 @@ def load_spec(path, ledger=None):
 
 
 def build_geometry(spec):
+    """节点/单元表。有悬垂串的支点，先算有效挂点（挂点−串长）再拉抛物线，
+    否则把端点直接往下拉会在串端留下折角和一段被拉长的末段（自重与弧长都会偏大）。"""
     geo = spec["geometry"]
     dx = float(geo["dx"])
     spans = geo["spans"]
     ys = [float(v) for v in geo["supports_y"]]
     sags = geo["sag"]
     bears = [float(b) for b in geo.get("bearings", [0.0] * len(spans))]
+
+    # 支点弧长坐标，用于 insulators[].x / .s 定位
+    s_sup, acc = [0.0], 0.0
+    for L in spans:
+        acc += L
+        s_sup.append(acc)
+
+    ins_len, ins_of = {}, {}
+    for it in spec.get("insulators", []) or []:
+        lo = float(it.get("length", 3.0))
+        if "support" in it:
+            k = int(it["support"])
+            if not 0 <= k < len(spans) + 1:
+                raise SystemExit(f"insulators.support={k} 越界（0~{len(spans)}）")
+        else:
+            st = float(it.get("s", it.get("x", 0.0)))
+            k = min(range(len(s_sup)), key=lambda i: abs(s_sup[i] - st))
+            if abs(s_sup[k] - st) > max(dx * 2, 0.5):
+                raise SystemExit(f"insulators 的 s={st} 不在任何支点附近（最近支点 s={s_sup[k]:.3f}）")
+        if k in ins_len:
+            raise SystemExit(f"同一支点（第 {k + 1} 个）重复定义悬垂串")
+        ins_len[k] = lo
+        ins_of[k] = it
+
+    y_eff = [ys[k] - ins_len.get(k, 0.0) for k in range(len(ys))]
 
     nodes, elems = [], []
     nid = eid = 0
@@ -168,9 +195,9 @@ def build_geometry(spec):
 
     for si, L in enumerate(spans):
         nseg = max(2, int(round(L / dx)))
-        f, y0, y1 = float(sags[si]), ys[si], ys[si + 1]
+        f, y0, y1 = float(sags[si]), y_eff[si], y_eff[si + 1]
         b = math.radians(bears[si])
-        ux, uz = math.cos(b), math.sin(b)   # 水平走向单位向量；远高（Y）不受方位影响
+        ux, uz = math.cos(b), math.sin(b)   # 水平走向单位向量；竖向（Y）不受方位影响
         first_new = len(nodes)
         for j in range(0 if si == 0 else 1, nseg + 1):
             t = j / nseg
@@ -179,7 +206,7 @@ def build_geometry(spec):
                           "x": x_cursor + L * t * ux,
                           "y": y0 + (y1 - y0) * t - 4.0 * f * t * (1.0 - t),
                           "z": z_cursor + L * t * uz,
-                          "s": s_cursor + L * t,      # 沿线路的弧长坐标（平面累计档距）
+                          "s": s_cursor + L * t,      # 沿线弧长坐标（平面累计档距）
                           "role": "wire"})
         own = nodes[first_new:]
         for a, b_ in zip(own, own[1:]):
@@ -194,26 +221,12 @@ def build_geometry(spec):
 
     top_ids = [None] * len(sup_ids)
     nmap = {n["id"]: n for n in nodes}
-    for it in spec.get("insulators", []) or []:
-        lo = float(it.get("length", 3.0))
-        if "support" in it:
-            k = int(it["support"])
-            if not 0 <= k < len(sup_ids):
-                raise SystemExit(f"insulators.support={k} 越界（0~{len(sup_ids) - 1}）")
-        else:
-            st = float(it.get("s", it.get("x", 0.0)))
-            k = min(range(len(sup_ids)), key=lambda i: abs(nmap[sup_ids[i]]["s"] - st))
-            if abs(nmap[sup_ids[k]]["s"] - st) > max(dx * 2, 0.5):
-                raise SystemExit(f"insulators 的 s={st} 不在任何支点附近"
-                                 f"（最近支点 s={nmap[sup_ids[k]]['s']:.3f}）")
-        if top_ids[k] is not None:
-            raise SystemExit(f"同一支点（第 {k + 1} 个）重复定义悬垂串")
+    for k in sorted(ins_len):
         wnode = nmap[sup_ids[k]]
         nid += 1
-        nodes.append({"id": nid, "x": wnode["x"], "y": wnode["y"], "z": wnode["z"],
+        nodes.append({"id": nid, "x": wnode["x"], "y": ys[k], "z": wnode["z"],
                       "s": wnode["s"], "role": "top"})
         top_ids[k] = nid
-        wnode["y"] -= lo
         eid += 1
         elems.append({"id": eid, "n1": nid, "n2": wnode["id"], "etype": 3, "role": "string"})
 
