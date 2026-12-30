@@ -121,6 +121,12 @@ examples/           一份填完的任务书示例
 - 示例规格未在真 ANSYS 上端到端跑过（只过了 lint、规格自检与 schema 校验）。
 - 生成器模板内置抛物线找形与"耐张端三向固定 / 中间支点有串只固定串顶"约定，与别的工程习惯不同的要手改。
 
+## 安装到别的模型
+
+装到 Claude Code、claude.ai、Claude API，或没有 skill 机制的 ChatGPT / Codex CLI / Cursor，
+步骤、zip 打包方式、验证与常见坑都写在 `INSTALL.md`；无 skill 机制时用
+`install/system-prompt-compact.md` 当系统提示、`install/AGENTS.md` 当仓库入口。
+
 ## License
 
 MIT，见 `LICENSE`。命令手册与技术文档的版权归 Ansys 及各原作者，不在本许可范围内。

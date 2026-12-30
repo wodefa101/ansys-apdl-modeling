@@ -131,4 +131,7 @@ python3 scripts/csv_selfcheck.py run/case1/out_time.csv --time TIME_s --field UY
 | `references/cable-structure.md` | 索—绝缘子体系：找形、多跨、卸载工况、指标定义 |
 | `references/verification-checklist.md` | 交付前自检、网格/步长对照、误差三层表述 |
 | `references/manual-index.md` | 命令页码 + 已核对的手册结论 |
-| `references/ansys-command-reference-r12.pdf` | 命令手册本体（1928 页） |
+| `references/ansys-command-reference-r12.pdf` | 命令手册本体（1928 页；版权归 Ansys，不随包分发） |
+| `INSTALL.md` | 装进各类模型的五条路径（豆包 / Claude Code / claude.ai / API / 无 skill 机制的模型） |
+| `install/AGENTS.md` | 给 Codex CLI、Cursor、Cline 等 agent 的入口约束 |
+| `install/system-prompt-compact.md` | 约 1k token 的精简系统提示，供无 skill 机制的模型使用 |
