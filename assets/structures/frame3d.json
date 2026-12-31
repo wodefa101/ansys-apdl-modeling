@@ -1,0 +1,85 @@
+{
+  "name": "frame3d",
+  "units": {
+    "length": "m",
+    "force": "N",
+    "stress": "Pa"
+  },
+  "note": "3D 空间刚架：柱沿全局 Z（默认定向会退化），梁沿全局 X；端部竖向 10 kN。用来验定向节点 K",
+  "materials": [
+    {
+      "id": "M1",
+      "E": 210000000000.0,
+      "nu": 0.3,
+      "rho": 7850.0,
+      "alpha": 1.2e-05
+    }
+  ],
+  "sections": [
+    {
+      "id": "S1",
+      "kind": "rect",
+      "b": 0.15,
+      "h": 0.25,
+      "material": "M1"
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "fix": [
+        "UX",
+        "UY",
+        "UZ",
+        "ROTX",
+        "ROTY",
+        "ROTZ"
+      ]
+    },
+    {
+      "id": 2,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 3.0,
+      "fix": []
+    },
+    {
+      "id": 3,
+      "x": 2.0,
+      "y": 0.0,
+      "z": 3.0,
+      "fix": []
+    }
+  ],
+  "members": [
+    {
+      "id": 1,
+      "i": 1,
+      "j": 2,
+      "kind": "beam",
+      "section": "S1"
+    },
+    {
+      "id": 2,
+      "i": 2,
+      "j": 3,
+      "kind": "beam",
+      "section": "S1"
+    }
+  ],
+  "loads": [
+    {
+      "node": 3,
+      "FX": 0.0,
+      "FY": -10000.0,
+      "FZ": 0.0
+    }
+  ],
+  "gravity": false,
+  "analysis": {
+    "type": "static"
+  }
+}

@@ -675,6 +675,126 @@ def main():
     rec("R29", "竖杆坐标变换 + 无约束必拒", c_ok and rej,
         f"{c_d}；无约束被拒 solve={rb.returncode != 0} gen={rg.returncode != 0}")
 
+    # R35 三维梁的定向节点：每根 beam 必须带 K，K 点在 ey 一侧、距中点为 0.1L
+    A2 = ROOT / "assets" / "structures"
+    g35 = run([PY, str(ROOT / "scripts" / "gen_frame.py"), str(A2 / "frame3d.json"),
+               "-o", str(work / "R35"), "--check"])
+    t35 = (work / "R35" / "01_model.mac").read_text(encoding="utf-8-sig") if g35.returncode == 0 else ""
+    e_lines = [ln for ln in t35.splitlines() if ln.startswith("E,")]
+    three = [ln for ln in e_lines if len(ln.split(",")) == 4]
+    probe = (
+        "import sys,json,math;sys.path.insert(0,r'%s/scripts');"
+        "from frame_model import load_structure, orientation_point, elem_axes;"
+        "st=load_structure(r'%s');"
+        "out=[]\n"
+        "for m in st['members']:\n"
+        "    nm={n['id']:n for n in st['nodes']}\n"
+        "    _,ey,_,L=elem_axes(st,m);k=orientation_point(st,m)\n"
+        "    a,b=nm[m['i']],nm[m['j']]\n"
+        "    mid=[0.5*(a[c]+b[c]) for c in 'xyz']\n"
+        "    d=[k[i]-mid[i] for i in range(3)]\n"
+        "    out.append([round(sum(d[i]*ey[i] for i in range(3)),9), round(math.dist(k,mid)/L,9)])\n"
+        "print(json.dumps(out))" % (ROOT, A2 / "frame3d.json"))
+    r35b = run([PY, "-c", probe])
+    try:
+        chk = json.loads((r35b.stdout.strip().splitlines() or ["[]"])[-1])
+        k_ok = bool(chk) and all(abs(c[0] - 0.1 * 1.0) < 1e-6 or abs(c[1] - 0.1) < 1e-6 for c in chk)
+        k_ok = bool(chk) and all(c[0] > 0 and abs(c[1] - 0.1) < 1e-6 for c in chk)
+    except Exception:
+        k_ok = False
+    sv35 = run([PY, str(ROOT / "scripts" / "frame_solve.py"), str(A2 / "frame3d.json")])
+    ok35 = (g35.returncode == 0 and len(three) == 2 and k_ok and sv35.returncode == 0
+            and "最大合位移" in sv35.stdout)
+    rec("R35", "三维梁定向节点（沿 Z 的杆件不再退化）", ok35,
+        f"E 三节点 {len(three)}/2；K 在 ey 一侧且 =0.1L：{k_ok}；frame_solve 收敛={sv35.returncode == 0}")
+
+    # R36 通用链验收门：正例通过，反力错 30% / 位移错 5% / 空 CSV 必须 BLOCK
+    d36 = work / "R36"
+    d36.mkdir(parents=True, exist_ok=True)
+    (d36 / "structure_used.json").write_text(
+        (ROOT / "assets" / "structures" / "beam_simple.json").read_text(encoding="utf-8-sig"),
+        encoding="utf-8")
+    ref36 = work / "ref36.json"
+    run([PY, str(ROOT / "scripts" / "frame_solve.py"),
+         str(ROOT / "assets" / "structures" / "beam_simple.json"), "--json", str(ref36)])
+    hdr = ["TIME_s", "NODE", "UX_m", "UY_m", "UZ_m", "RX_rad", "RY_rad", "RZ_rad",
+           "FX_N", "FY_N", "FZ_N"]
+
+    def write_csv(path, fy_scale=1.0, uy_scale=1.0, rows=7):
+        lines = [",".join(hdr)]
+        for nid in range(1, rows + 1):
+            uy = (-0.7533e-3 if nid == 4 else 0.0) * uy_scale
+            fy = (30000.0 if nid in (1, 7) else 0.0) * fy_scale
+            lines.append(f"0.0,{nid},0.0,{uy},0.0,0,0,0,0,{fy},0")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def gate(path, name, **kw):
+        d = d36 / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "structure_used.json").write_text(
+            (d36 / "structure_used.json").read_text(encoding="utf-8-sig"), encoding="utf-8")
+        if kw.get("empty"):
+            (d / "out_nodes.csv").write_text(",".join(hdr) + "\n", encoding="utf-8")
+        else:
+            write_csv(d / "out_nodes.csv", kw.get("fy", 1.0), kw.get("uy", 1.0))
+        return run([PY, str(ROOT / "scripts" / "frame_check.py"), str(d), "--ref", str(ref36)])
+
+    r36a = gate("/ok", "ok")
+    r36b = gate("/fy_low", "fy_low", fy=0.7)
+    r36c = gate("/uy_off", "uy_off", uy=1.05)
+    r36d = gate("/empty", "empty", empty=True)
+    ok36 = (r36a.returncode == 0 and r36b.returncode == 1 and r36c.returncode == 1
+            and r36d.returncode == 1)
+    rec("R36", "通用链验收门（反力/位移/空 CSV）", ok36,
+        f"正例 rc={r36a.returncode}；反力×0.7 rc={r36b.returncode}；位移×1.05 rc={r36c.returncode}；"
+        f"只有表头 rc={r36d.returncode}")
+
+    # R37 单位换算：mm/N/MPa 写法必须与 SI 写法算出同一结果
+    si = json.loads((A2 / "beam_simple.json").read_text(encoding="utf-8-sig"))
+    mm = json.loads((A2 / "beam_simple.json").read_text(encoding="utf-8-sig"))
+    mm["units"] = {"length": "mm", "force": "N", "stress": "MPa"}
+    for n_ in mm["nodes"]:
+        for c in ("x", "y", "z"):
+            n_[c] = n_[c] * 1000.0
+    for sec in mm["sections"]:
+        for c in ("b", "h"):
+            sec[c] = sec[c] * 1000.0
+    for mat in mm["materials"]:
+        mat["E"] = mat["E"] / 1e6            # Pa → MPa
+        mat["rho"] = mat["rho"] / 1e9        # kg/m³ → kg/mm³
+    for mb in mm["members"]:
+        mb["load"]["w"] = mb["load"]["w"] / 1000.0   # N/m → N/mm
+    for ld in mm.get("loads", []):
+        pass
+    f37 = work / "beam_mm.json"
+    f37.write_text(json.dumps(mm, ensure_ascii=False, indent=2), encoding="utf-8")
+    v37 = run([PY, str(ROOT / "scripts" / "frame_solve.py"), str(f37), "--json", str(work / "mm.json")])
+    v37b = run([PY, str(ROOT / "scripts" / "frame_solve.py"), str(A2 / "beam_simple.json"),
+                "--json", str(work / "si.json")])
+    ok37 = False
+    if v37.returncode == 0 and v37b.returncode == 0:
+        a_ = json.loads((work / "mm.json").read_text(encoding="utf-8-sig"))["u_max"]
+        b_ = json.loads((work / "si.json").read_text(encoding="utf-8-sig"))["u_max"]
+        ok37 = abs(a_ - b_) / b_ < 1e-9
+    g37 = run([PY, str(ROOT / "scripts" / "gen_frame.py"), str(f37), "-o", str(work / "R37")])
+    mmac = (work / "R37" / "params.mac").read_text(encoding="utf-8-sig") if g37.returncode == 0 else ""
+    ok37 = ok37 and g37.returncode == 0 and "M_TOTAL      = 3768" in mmac
+    rec("R37", "单位换算 mm/N/MPa 与 SI 等价", ok37,
+        "位移一致" + ("、宏观质量 3768 kg 保持" if "M_TOTAL      = 3768" in mmac else "、质量不符"))
+
+    # R38 量级自检：坐标按 mm 写但不声明单位 → 必须给出"跨度异常"提示
+    big = json.loads((A2 / "beam_simple.json").read_text(encoding="utf-8-sig"))
+    big.pop("units", None)
+    for n_ in big["nodes"]:
+        for c in ("x", "y", "z"):
+            n_[c] = n_[c] * 1000.0
+    f38 = work / "beam_mm_nodecl.json"
+    f38.write_text(json.dumps(big, ensure_ascii=False, indent=2), encoding="utf-8")
+    r38 = run([PY, str(ROOT / "scripts" / "gen_frame.py"), str(f38), "-o", str(work / "R38")])
+    ok38 = r38.returncode == 0 and "异常大" in r38.stdout and "未声明 units" in r38.stdout
+    rec("R38", "量级自检（mm 当 m 会被提示）", ok38,
+        "提示出现" if ok38 else (r38.stdout + r38.stderr)[-160:])
+
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)
     w = max(len(r[1]) for r in RESULTS)
     print("\n回归结果")

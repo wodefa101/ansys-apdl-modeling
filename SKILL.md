@@ -3,7 +3,7 @@ name: ansys-apdl-modeling
 description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、crosscheck_l1l2.py（规范模型与宏对拍）、brief_lint.py；以及通用杆系/梁系链 frame_model.py（共用前端：节点-单元表/截面几何→A,I,J）、frame_solve.py（纯 stdlib 3D 直接刚度法，不装 ANSYS 也能先校核量级）、gen_frame.py（structure.json→BEAM188/LINK180 成套宏）。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真、桁架、刚架、支架、塔架、悬臂、简支梁、连续梁、门式刚架、杆系、梁系、节点坐标表。
 license: MIT
 metadata:
-  version: 2.6.1
+  version: 2.7.0
   scope: cable-and-frame-structures
 ---
 
@@ -53,8 +53,9 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 ```bash
 python3 scripts/frame_solve.py structure.json --node 6          # 1 先算量级（不需要 ANSYS）：位移/反力/零刚度自由度诊断
-python3 scripts/gen_frame.py structure.json -o run/f1 --check    # 2 生成 5 个宏并 lint
+python3 scripts/gen_frame.py structure.json -o run/f1 --check    # 2 生成 5 个宏并 lint（含定向节点 K）
 python3 scripts/run_ansys.py run/f1/run.mac -np 4               # 3 真跑
+python3 scripts/frame_check.py run/f1 --ref run/f1/ref.json     # 4 验收门：反力/位移/空 CSV
 ```
 
 字段与截面→`SECDATA` 对应表、算例、能力边界见 `references/general-structures.md`。
@@ -138,7 +139,7 @@ python3 scripts/run_ansys.py run/f1/run.mac -np 4               # 3 真跑
 
 | 目录 | 内容 |
 |---|---|
-| `scripts/` | 14 个 CLI，全 stdlib：索体系 `derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `check_results` `post_metrics` `csv_selfcheck` `crosscheck_l1l2`；通用杆系 `frame_model`（前端库）`frame_solve` `gen_frame`；公共 `apdl_lint` `run_ansys` `build_package` |
+| `scripts/` | 15 个 CLI，全 stdlib：索体系 `derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `check_results` `post_metrics` `csv_selfcheck` `crosscheck_l1l2`；通用杆系 `frame_model`（前端库）`frame_solve` `gen_frame` `frame_check`（验收门）；公共 `apdl_lint` `run_ansys` `build_package` |
 | `workflows/` | 六道门逐步操作 `01…06` |
 | `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、`general-structures.md`（通用杆系字段/截面/边界）、错指纹库、视觉抽取、图纸→规格、规格字段、验证清单、手册页码、`reliability-review.md`（外部审查逐条结论与未修项） |
 | `schemas/` `runtime/` | 规范模型 JSON Schema；preflight 与 adapter 契约 |

@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from frame_model import (DOFS, SpecError, elem_axes, load_structure,  # noqa: E402
-                        node_loads, props_mat, sec_props)
+                        node_loads, orientation_point, props_mat, sec_props)
 
 G = 9.80665
 
@@ -96,7 +96,12 @@ def gen(st, outdir: Path):
         rho = float(next(x for x in mats if x["id"] == props_mat(st, m))["rho"])
         total_mass += rho * pr["A"] * elem_axes(st, m)[3]
     p(f"M_TOTAL      = {num(total_mass)}          ! kg，ΣρAL（自重对账基准）")
-    p(f"W_TOTAL      = {num(total_mass * G)}      ! N")
+    p(f"W_TOTAL      = {num(total_mass * G)}      ! N，自重（gravity=false 时不施加，仅作参考）")
+    fy_app = sum(v[1] for v in nl.values())
+    # 反力 = 自重 - Σ外载（外载向下记为负，所以反力为正）
+    fy_exp = (total_mass * G if st.get("gravity", True) else 0.0) - fy_app
+    p(f"FY_APPLIED   = {num(fy_app)}          ! N，节点（含均布折算）FY 合计，向下为负")
+    p(f"FY_EXPECT    = {num(fy_exp)}          ! N = 自重 - FY_APPLIED，即竖向反力合计")
     p()
     for m in mats:
         p(f"MAT_{mat_idx[m['id']]}_E   = {num(m['E'])}")
@@ -141,6 +146,22 @@ def gen(st, outdir: Path):
     for n in st["nodes"]:
         m(f"N,{n['id']},{num(n['x'])},{num(n['y'])},{num(n['z'])}")
     m()
+    # ---- BEAM188 定向节点：不写 K 时截面方位由默认规则定，接近全局 Z 的杆件会退化、斜杆可能绕错轴
+    max_id = max(n["id"] for n in st["nodes"])
+    k_of = {}
+    for mb in st["members"]:
+        if mb.get("kind", "beam") != "beam":
+            continue
+        if mb.get("k"):                      # 用户显式给的定向节点，直接用
+            k_of[mb["id"]] = int(mb["k"])
+            continue
+        max_id += 1
+        kx, ky, kz = orientation_point(st, mb)
+        m(f"N,{max_id},{num(kx)},{num(ky)},{num(kz)}    ! 定向节点 K（单元 {mb['id']}）")
+        k_of[mb["id"]] = max_id
+    if k_of:
+        m("! 上面这些 N 是定向节点：位于期望的截面局部 y 方向一侧，只用于定截面方位，不参与受力")
+    m()
     m("! ---- 单元（TYPE/SECNUM/MAT 逐个显式给，不靠活动属性继承）----")
     for mb in st["members"]:
         k = mb.get("kind", "beam")
@@ -148,7 +169,10 @@ def gen(st, outdir: Path):
         m(f"TYPE,{tid[k]}")
         m(f"SECNUM,{sec_idx[mb['section']]}")
         m(f"MAT,{mat_idx[s['material']]}")
-        m(f"E,{mb['i']},{mb['j']}")
+        if k_of.get(mb["id"]):
+            m(f"E,{mb['i']},{mb['j']},{k_of[mb['id']]}")
+        else:
+            m(f"E,{mb['i']},{mb['j']}")
     m()
     m("! ---- 约束 ----")
     any_fix = False
@@ -194,9 +218,14 @@ def gen(st, outdir: Path):
     for j, nid in enumerate(fix_nodes):
         s(f"*GET,RY{j + 1},NODE,{nid},F,Y")
     s("RF_SUMY = " + "+".join(f"RY{j + 1}" for j in range(len(fix_nodes))))
-    s("ERR_W = ABS(RF_SUMY-W_TOTAL)/W_TOTAL")
+    s("ERR_W = ABS(RF_SUMY-FY_EXPECT)/ABS(FY_EXPECT)")
     s("*STATUS,RF_SUMY")
+    s("*STATUS,FY_EXPECT")
     s("*STATUS,ERR_W")
+    s("! ---- 验收门（不是打印）：竖向反力对不上 自重+外载 的 1% 就判本次求解不可用 ----")
+    s("*IF,ERR_W,GT,0.01,THEN")
+    s("*MSG,ERROR,竖向反力合计与 FY_EXPECT 差超过 1%：荷载没加上、约束漏了，或重力方向反了")
+    s("*ENDIF")
     s("FINISH")
     files["02_static.mac"] = s.text()
 
@@ -205,8 +234,9 @@ def gen(st, outdir: Path):
     q("FINISH")
     q("/POST1")
     q("*CFOPEN,out_nodes,CSV")
-    q("*VWRITE,'NODE','UX_m','UY_m','UZ_m','RX_rad','RY_rad','RZ_rad','FX_N','FY_N','FZ_N'")
-    q("(A6,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8)")
+    q("T_NOW = 0.0            ! 静力单步：时间列恒 0，只为与 csv_selfcheck 的口径对齐")
+    q("*VWRITE,'TIME_s','NODE','UX_m','UY_m','UZ_m','RX_rad','RY_rad','RZ_rad','FX_N','FY_N','FZ_N'")
+    q("(A6,',',A6,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8,',',A8)")
     for n in st["nodes"]:
         nid = n["id"]
         q(f"*GET,UX_{nid},NODE,{nid},U,X")
@@ -218,9 +248,9 @@ def gen(st, outdir: Path):
         q(f"*GET,FX_{nid},NODE,{nid},F,X")
         q(f"*GET,FY_{nid},NODE,{nid},F,Y")
         q(f"*GET,FZ_{nid},NODE,{nid},F,Z")
-        q(f"*VWRITE,{nid},UX_{nid},UY_{nid},UZ_{nid},RX_{nid},RY_{nid},RZ_{nid},"
+        q(f"*VWRITE,T_NOW,{nid},UX_{nid},UY_{nid},UZ_{nid},RX_{nid},RY_{nid},RZ_{nid},"
           f"FX_{nid},FY_{nid},FZ_{nid}")
-        q("(I6,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',"
+        q("(F10.4,',',I6,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',E16.8,',',"
           "E16.8,',',E16.8,',',E16.8)")
     q("*CFCLOS")
     q("FINISH")
@@ -269,13 +299,18 @@ def main(argv=None):
         ASCII_OUT = True
     files, info = gen(st, out)
     print(f"== {st['name']} ==")
+    for n_ in (st.get("_unit_notes") or []):
+        print(f"  单位：{n_}")
+    for w_ in (st.get("_scale_warns") or []):
+        print(f"  [量级] {w_}")
     print(f"  文件：{', '.join(sorted(files))}")
     print(f"  规模：节点 {info['nodes']}、单元 {info['members']}、"
           f"总质量 {info['mass']:.1f} kg（自重 {info['w'] / 1e3:.2f} kN）")
     print("\n下一步：")
     print(f"  1) python3 apdl_lint.py {out}/*.mac")
     print(f"  2) python3 frame_solve.py {args.structure} --json {out}/ref.json   # 独立校核")
-    print(f"  3) python3 run_ansys.py {out}/run.mac --dry-run")
+    print(f"  3) python3 run_ansys.py {out}/run.mac --dry-run        # 确认后去掉 --dry-run 真跑")
+    print(f"  4) python3 frame_check.py {out} --ref {out}/ref.json     # 验收门（反力/位移/空 CSV）")
 
     if args.check:
         r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "apdl_lint.py")]

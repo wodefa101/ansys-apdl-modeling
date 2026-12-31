@@ -45,8 +45,151 @@ def load_structure(path):
     st.setdefault("members", [])
     st.setdefault("analysis", {"type": "static"})
     st.setdefault("gravity", True)
+    apply_units(st)
     validate(st)
+    st["_scale_warns"] = check_scale(st)
     return st
+
+
+LEN_UNITS = {"m": 1.0, "mm": 1e-3}
+FORCE_UNITS = {"n": 1.0, "kn": 1e3}
+STRESS_UNITS = {"pa": 1.0, "mpa": 1e6, "gpa": 1e9}
+
+
+def apply_units(st):
+    """把 units 声明换算成 SI 并写回 st。**不做**的事：猜单位。
+
+    这是"静默算错"的典型入口：坐标按 mm 写、E 按 MPa 写却当成 SI，位移会差 1000 倍且不报错。
+    规则：units 里写什么就按什么换算，并打印换算清单；units 缺省时按 SI 处理，但打印提醒。
+    """
+    u = {k.lower(): str(v).strip().lower() for k, v in (st.get("units") or {}).items()}
+    fl = LEN_UNITS.get(u.get("length", "m"))
+    ff = FORCE_UNITS.get(u.get("force", "n"))
+    fs = STRESS_UNITS.get(u.get("stress", u.get("modulus", "pa")))
+    if fl is None or ff is None or fs is None:
+        raise SpecError(f"units 不认识：{st.get('units')}；"
+                        f"length 支持 {list(LEN_UNITS)}、force 支持 {list(FORCE_UNITS)}、"
+                        f"stress/modulus 支持 {list(STRESS_UNITS)}")
+    notes = []
+    if fl != 1.0:
+        for n in st["nodes"]:
+            for k in ("x", "y", "z"):
+                n[k] = float(n[k]) * fl
+        for sec in st["sections"]:
+            for k in ("b", "h", "ri", "ro", "r"):
+                if k in sec:
+                    sec[k] = float(sec[k]) * fl
+        for k in ("r", "area"):
+            pass
+        # 密度是"质量/长度³"：长度单位换成 m 后，kg/mm³ 要乘 1/fl³ 才是 kg/m³
+        for mat in st["materials"]:
+            mat["rho"] = float(mat["rho"]) / fl ** 3
+        notes.append(f"几何 ×{fl:g}（{u.get('length')}→m）；密度 ÷{fl ** 3:g}（按 {u.get('length')}³ 给）")
+    if ff != 1.0:
+        for ld in st.get("loads", []):
+            for k in ("FX", "FY", "FZ", "MX", "MY", "MZ"):
+                if k in ld:
+                    ld[k] = float(ld[k]) * ff
+        notes.append(f"力 ×{ff:g}（{u.get('force')}→N）")
+    if ff != 1.0 or fl != 1.0:
+        # 线荷载 = 力/长度：力与长度各换算一次（N/mm → N/m 要 ×1000，与 ff 无关）
+        for m in st["members"]:
+            if isinstance(m.get("load"), dict) and "w" in m["load"]:
+                m["load"]["w"] = float(m["load"]["w"]) * ff / fl
+        if fl != 1.0:
+            notes.append(f"线荷载 ×{1.0 / fl:g}（{u.get('length')}→m 的分母）")
+    if fs != 1.0:
+        for mat in st["materials"]:
+            mat["E"] = float(mat["E"]) * fs
+        notes.append(f"E ×{fs:g}（{u.get('stress') or u.get('modulus')}→Pa）")
+    if not u:
+        notes.append("structure.json 未声明 units，按 SI（m/N/Pa/kg）处理；"
+                     "若图纸是 mm，请写 units:{length:'mm', force:'N', stress:'MPa'}")
+    if fl != 1.0 and fs == 1.0:
+        # 只换了长度没换 E：截面惯性矩按 1e-12 缩，E 若按 MPa 写就再差 1e6，这里只提醒不猜
+        notes.append("只换了长度单位、E 按 Pa 处理：若 E 是 MPa 请同时写 stress:'MPa'")
+    st["_unit_notes"] = notes
+    return st
+
+
+def check_scale(st):
+    """量级自检：几何/截面/材料超出常识范围就 WARN。
+
+    挡不住"单位写错但量级还像"的情形，但能挡住 mm 当 m（跨度 6000）与 kN 当 N 这类最常见的错。
+    """
+    warns = []
+    xs = [float(n["x"]) for n in st["nodes"]]
+    ys = [float(n["y"]) for n in st["nodes"]]
+    zs = [float(n["z"]) for n in st["nodes"]]
+    span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+    if span > 2000:
+        warns.append(f"模型最大跨度 {span:.1f} m 异常大（>2000 m）：坐标是不是按 mm 写的？")
+    elif span < 0.01:
+        warns.append(f"模型最大跨度 {span * 1e3:.2f} mm 异常小：坐标是不是按 m 写的但实际是 mm？")
+    for sec in st["sections"]:
+        pr = sec_props(sec)
+        if pr["A"] > 10:
+            warns.append(f"截面 {sec['id']} 面积 {pr['A']:.4g} m² 异常大（>10 m²），核对单位")
+        if pr["A"] < 1e-7:
+            warns.append(f"截面 {sec['id']} 面积 {pr['A']:.4g} m² 异常小（<0.1 mm²），核对单位")
+    for mat in st["materials"]:
+        E = float(mat["E"])
+        if not (1e6 <= E <= 1e13):
+            warns.append(f"材料 {mat['id']} 的 E={E:.4g} Pa 不在常见范围（1 MPa~10 TPa），核对单位")
+    # 长细比只报一次汇总：元素级 L/h 小是网格细分的必然结果，不能逐个单元刷屏；
+    # 有意义的判据是"整体跨度 / 截面高"，它决定 Timoshenko 与 Euler-Bernoulli 的差有多大。
+    ratios = []
+    for m in st["members"]:
+        if m.get("kind", "beam") != "beam":
+            continue
+        _, _, _, L = elem_axes(st, m)
+        sec = next((x for x in st["sections"] if x["id"] == m["section"]), None)
+        if sec is None:
+            continue
+        h = _depth_of(sec)
+        if h > 0:
+            ratios.append((L / h, m["id"], h))
+    if ratios:
+        rmin = min(ratios)
+        hmax = max(r[2] for r in ratios)
+        lspan = max(span, 1e-9)
+        if lspan / hmax < 10:
+            warns.append(f"整体跨度/截面高 = {lspan / hmax:.1f} < 10（最小单元 L/h={rmin[0]:.2f}）："
+                         f"Timoshenko 剪切变形不可忽略，frame_solve 的 Euler-Bernoulli 结果会偏小，"
+                         f"以 ANSYS 为准")
+        elif rmin[0] < 2:
+            warns.append(f"最小单元 L/h={rmin[0]:.2f}（单元 {rmin[1]}）：网格偏粗，"
+                         f"BEAM188 结果对网格敏感，建议单元长不小于截面高的 2 倍")
+    return warns
+
+
+def _depth_of(sec):
+    """截面的"高度"（用于长细比提示）：rect 取 h，管/圆取 2R，asec 用 sqrt(Iz/A) 近似。"""
+    k = sec["kind"]
+    if k == "rect":
+        return float(sec["h"])
+    if k in ("ctube", "csolid"):
+        return 2.0 * float(sec.get("ro", sec.get("r", 0.0)))
+    if k == "asec":
+        A, Iz = float(sec["A"]), float(sec["Izz"])
+        return 2.0 * math.sqrt(Iz / A) if A > 0 else 0.0
+    return 0.0
+
+
+def orientation_point(st, m):
+    """BEAM188 的定向节点位置：沿局部 y 轴（ey）从中点外移 0.1L。
+
+    ANSYS 用单元第三个节点 K 定截面方位；不写 K 时由默认规则定，杆件接近全局 Z 时会退化、
+    斜杆则可能绕错轴受弯且不报错。这里把 frame_solve 用的 ey 明确交给 ANSYS，
+    两边同一套约定——**该约定仍需在真 MAPDL 上核一次**（见 general-structures.md 冒烟第 4 例）。
+    """
+    nm = node_map(st)
+    a, b = nm[m["i"]], nm[m["j"]]
+    _, ey, _, L = elem_axes(st, m)
+    cx = 0.5 * (float(a["x"]) + float(b["x"]))
+    cy = 0.5 * (float(a["y"]) + float(b["y"]))
+    cz = 0.5 * (float(a["z"]) + float(b["z"]))
+    return (cx + ey[0] * 0.1 * L, cy + ey[1] * 0.1 * L, cz + ey[2] * 0.1 * L)
 
 
 def validate(st):

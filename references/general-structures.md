@@ -9,6 +9,29 @@
 由 `kind` 一个字段决定（`truss`→LINK180 只承轴力，`beam`→BEAM188 承弯）。这样
 **大模型识图后直接落表就能建模**，不必先猜结构体系；猜错的代价从"整套建模重来"降成"改一个字段"。
 
+## 三件事容易静默算错，这一版都上了闸
+
+1. **三维梁的截面方位**：`E,i,j` 不够。BEAM188 需要第三节点 K 定截面方位，不写就交给默认规则——
+   杆件接近全局 Z 时退化、斜杆可能绕错轴受弯且**不报错**。`gen_frame.py` 现在给每根 `beam` 自动生成
+   一个定向节点（沿 `frame_solve` 用的 ey 方向、距中点 0.1L），写 `E,i,j,k`；要自己指定就写 `members[].k`。
+   这条例会改变 `01_model.mac` 的节点数（`params.mac` 里 `NNODE` 只数结构节点，K 点另计）。
+2. **单位**：`units` 现在会被真正读取并换算（`length: m|mm`、`force: N|kN`、`stress: Pa|MPa|GPa`，
+   密度按 `length³` 给）。换算清单会打印出来。**没写 `units` 时按 SI 处理但会提醒**；同时做量级自检
+   （跨度 >2000 m、截面 >10 m²、E 不在 1 MPa~10 TPa 都告警），专门挡"mm 当 m"。
+3. **验收门**：`02_static.mac` 把 `ΣFY` 与 `FY_EXPECT = 自重 − Σ外载FY` 对比，差 >1% 直接 `*MSG,ERROR`
+   判本次求解不可用（以前只 `*STATUS` 打印）；`04_post.mac` 的 `out_nodes.csv` 补了 `TIME_s` 列（静态恒 0），
+   现在也能过 `csv_selfcheck`。整目录验收用 `frame_check.py`。
+
+```bash
+python3 frame_check.py run/f1 --ref run/f1/ref.json
+```
+
+| 检查 | 判据 | 不过说明 |
+|---|---|---|
+| C1 数据完整 | 行数=结构节点数、无 NaN/Inf、无空表 | 求解没跑完 / 目录错 / 列名不对 |
+| C2 竖向反力 | `ΣFY(约束节点)` 与 `FY_EXPECT` 差 <1% | 荷载没加上、约束漏了、重力方向反了 |
+| C3 位移一致 | 最大合位移与 `frame_solve` 差 <3%（无 `--ref` 时退化为量级检查） | 截面/定向/约束与独立解不一致 |
+
 ## structure.json 字段
 
 ```json
@@ -109,6 +132,7 @@ python scripts\run_ansys.py D:\ANSYS_Work\run\b1\run.mac -np 4
 | 简支梁（6 m，0.2×0.4，q=10 kN/m） | 跨中 UY ≈ **−0.753 mm**，两端 FY ≈ **+30 kN / +30 kN**，`ERR_W` < 1% | 与 `frame_solve` 差 <3% |
 | 竖向悬臂柱（3 m，D120×t10，柱顶 5 kN） | 柱顶 UX ≈ **+40.66 mm** | 与 `PL³/(3EI)` 差 <3% |
 | 三角桁架（跨 4 m、高 3 m、A=1e-3 m²、顶点 20 kN） | 顶点 UY ≈ **−0.290 mm**，两支座 FY ≈ **+10 kN / +10 kN** | 与单位荷载法差 <5% |
+| **空间刚架 `frame3d`（柱沿 +Z 3 m → 悬臂 +X 2 m，端部 −Y 10 kN）** | 端部合位移 ≈ **5.89 mm**，柱脚反力与 `FY_EXPECT` 差 <1% | 与 `frame_solve` 差 <5%；**这条专门验 K 的语义**：若 ANSYS 的截面方位与我们的 ey 不同，位移会差在第二、三位有效数字上 |
 
 注意两处口径差，别当成 bug：① BEAM188 是 Timoshenko 梁，`frame_solve` 是 Euler-Bernoulli，
 `L/h < 10` 时 ANSYS 会更柔一些；② 梁算例 `gravity=false`，若打开自重，反力里会多出 `ρAL·g`。

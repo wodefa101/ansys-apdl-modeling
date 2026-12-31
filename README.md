@@ -1,6 +1,6 @@
 # ansys-apdl-modeling
 
-> v2.6.1 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.7.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
@@ -21,6 +21,7 @@
 python3 scripts/frame_solve.py assets/structures/beam_simple.json --node 6      # 独立刚度法先算量级
 python3 scripts/gen_frame.py assets/structures/beam_simple.json -o run/f1 --check
 python3 scripts/run_ansys.py run/f1/run.mac -np 4
+python3 scripts/frame_check.py run/f1 --ref run/f1/ref.json                      # 验收门
 ```
 
 字段、截面与 `SECDATA` 的对应、算例与能力边界见 `references/general-structures.md`。

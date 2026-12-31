@@ -1,3 +1,36 @@
+## 2.7.0 — 2026-12-31
+
+第三次自审（我自己提的三条"会静默算错"的项）全部落地，通用链从现在起有定向节点、单位闸门和验收门。
+
+**1. 三维梁的截面方位（缺第三节点 K）**
+`gen_frame.py` 原来只写 `E,i,j`。手册（PDF 429）`E, I, J, K, …` 的 K 是第三节点；BEAM188 的 K 决定截面方位——
+不写就交给默认规则：杆件接近全局 Z 会退化，斜杆可能绕错轴受弯且不报错。现在：
+- 每根 `beam` 自动生成一个定向节点（沿 `frame_solve` 用的 ey、距中点 0.1L），写 `E,i,j,k`；`members[].k` 可显式指定；
+- `structures/frame3d.json`（柱沿 +Z → 悬臂 +X）作为专用算例；**R35** 守着"每根 beam 都有 K、K 在 ey 一侧且 =0.1L、求解收敛"。
+- 仍未验证的部分写进冒烟表：K 的语义是否与 ANSYS 一致，只能在真 MAPDL 上对（第 4 例，期望 5.89 mm，差 >5% 就说明方位约定不同）。
+
+**2. 单位制（mm 当 m 会静默差 1000 倍）**
+`units` 字段以前没人读。现在 `frame_model.apply_units()` 真换算：`length: m|mm`、`force: N|kN`、
+`stress: Pa|MPa|GPa`，密度按 `length³` 换算（kg/mm³→kg/m³ 是 ÷1e-9），并打印换算清单。
+新增 `check_scale()` 量级自检：跨度 >2000 m、截面 >10 m² 或 <0.1 mm²、E 不在 1 MPa~10 TPa、
+整体跨度/截面高 <10（Timoshenko 剪切不可忽略）都会告警。**R37** 用 mm/N/MPa 写的简支梁与 SI 版比位移（差 <1e-9）、
+宏观质量保持 3768 kg；**R38** 守"坐标按 mm 写但没声明 units 会被提示"。
+开发中又抓到一个真 bug：线荷载的换算被写在 `if ff != 1.0` 里，所以"只换长度不换力"时（N/mm→N/m）
+w 不换算、位移差 1000 倍——R37 就是为它写的。
+
+**3. 通用链验收门（对齐索链的门 4）**
+- `02_static.mac` 改为硬判据：`ΣFY` 与 `FY_EXPECT = 自重 − Σ外载FY` 差 >1% 直接 `*MSG,ERROR`，
+  不再只是 `*STATUS` 打印（`FY_APPLIED`/`FY_EXPECT` 进 `params.mac`）。
+- `04_post.mac` 的 `out_nodes.csv` 补 `TIME_s` 列（静态恒 0），现在也能过 `csv_selfcheck`。
+- 新增 `scripts/frame_check.py`：C1 数据完整（行数=结构节点数、无 NaN/Inf）、C2 竖向反力对账 <1%、
+  C3 最大合位移与 `frame_solve` 差 <3%（无 `--ref` 时退化为量级检查），输出 `accept.json`/`accept.txt`。
+  **R36** 守正例通过 + 反力×0.7、位移×1.05、只有表头三种反例必须 BLOCK。
+
+基线：`FAIL 0 / PASS 34 / SKIP 1`。
+
+**仍未做**：真 MAPDL 端到端（R09 SKIP）；L1/L3 双源；`frame_solve` 无剪切变形与几何非线性；
+通用链仍只静力（无模态/屈曲/时程、无 `OUTRES`）。
+
 ## 2.6.1 — 2026-12-31
 
 第二轮外部审查（真跑 + 读源码）的处置。审查确认的"ANSYS 实际验证层为空、Windows 回归崩、
