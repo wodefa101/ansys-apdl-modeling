@@ -121,7 +121,9 @@
   },
   "output": {
     "fields": [
-      "UY"
+      "UY_MID_m",
+      "RF_X1_N",
+      "RF_SY_N"
     ]
   },
   "damping": {

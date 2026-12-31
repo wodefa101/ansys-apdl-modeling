@@ -489,6 +489,38 @@ def main():
         f"一致时 rc={c.returncode}；改 1 mm 后 rc={c_bad.returncode}"
         + ("" if c_bad.returncode == 1 else "（对拍不敏感，等于没查）"))
 
+    # R26 换分析类型时旧宏必须清掉；output.fields 必须真控列且格式串字段数同步
+    d26 = work / "R26"
+    d26.mkdir(parents=True, exist_ok=True)
+    spec_tr = ROOT / "assets" / "specs" / "single_span_ice.json"
+    spec_st = ROOT / "assets" / "specs" / "static_only.json"
+    run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(spec_tr), "-o", str(d26), "--strict"])
+    had = (d26 / "03_transient.mac").is_file()
+    r26 = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(spec_st), "-o", str(d26), "--strict"])
+    gone = not (d26 / "03_transient.mac").is_file()
+    ok_clean = had and gone and r26.returncode == 0 and "删除" in r26.stdout
+
+    d26b = json.loads((ROOT / "assets" / "specs" / "two_span_insulator_ice.json").read_text(encoding="utf-8"))
+    d26b["output"] = {"fields": ["UY_MID_m", "SWAY_deg"]}
+    f26 = work / "fields.json"
+    f26.write_text(json.dumps(d26b, ensure_ascii=False), encoding="utf-8")
+    r26b = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(f26), "-o", str(work / "R26b"), "--strict"])
+    post26 = (work / "R26b" / "04_post.mac").read_text(encoding="utf-8") if r26b.returncode == 0 else ""
+    got = [ln for ln in post26.splitlines() if ln.startswith("*VWRITE")]
+    fmt = [ln for ln in post26.splitlines() if ln.strip().startswith("(A8")]
+    ok_fld = (r26b.returncode == 0 and got and got[0].count("'") == 6
+              and fmt and fmt[0].count("A8") == 3)
+    # 未知列名必须报错
+    d26c = json.loads((ROOT / "assets" / "specs" / "single_span_ice.json").read_text(encoding="utf-8"))
+    d26c["output"] = {"fields": ["UY_MID_m", "NO_SUCH_COL"]}
+    f26c = work / "fields_bad.json"
+    f26c.write_text(json.dumps(d26c, ensure_ascii=False), encoding="utf-8")
+    r26c = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(f26c), "-o", str(work / "R26c")])
+    ok_unknown = r26c.returncode != 0
+    rec("R26", "旧宏清理 + output.fields 真控列", ok_clean and ok_fld and ok_unknown,
+        f"切 static 删 03_transient={ok_clean}；列筛选后 *VWRITE 3 列={bool(ok_fld)}；"
+        f"未知列被拒={ok_unknown}")
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)

@@ -806,6 +806,24 @@ def gen(spec, outdir: Path, ledger=None):
         vals.append("SW")
         fmts.append("E16.8")
 
+    # output.fields 真正生效：只出用户点名的列（TIME_s 永远保留）。
+    # 不写就全出，与旧行为一致；写错列名直接报错，不静默忽略。
+    want = spec.get("output", {}).get("fields")
+    if want:
+        want = [want] if isinstance(want, str) else list(want)
+        names = [c.strip("'") for c in cols]
+        unknown = [w for w in want if w not in names]
+        if unknown:
+            raise SystemExit(f"output.fields 里有未知列 {unknown}；可选 {names}")
+        keep = [i for i, n in enumerate(names) if n in want or n == "TIME_s"]
+        missing_gate = [n for n in ("UY_MID_m", "RF_SY_N") if n not in [names[i] for i in keep]]
+        if missing_gate:
+            print(f"WARN: output.fields 去掉了 {missing_gate}，门 4/门 5 的"
+                  "垂度与质量对账将无数据可判", file=sys.stderr)
+        cols = [cols[i] for i in keep]
+        vals = [vals[i] for i in keep]
+        fmts = [fmts[i] for i in keep]
+
     q("*VWRITE," + ",".join(cols))
     q("(" + ",',',".join("A8" for _ in cols) + ")            ! 字段间必须有 ,',', 分隔")
     q("SET,FIRST")
@@ -849,6 +867,15 @@ def gen(spec, outdir: Path, ledger=None):
     files["spec_used.json"] = json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
 
     outdir.mkdir(parents=True, exist_ok=True)
+    # 本次不生成的旧宏必须删掉：切到 static 后残留的 03_transient.mac 会让 run.mac/人误用上一轮
+    # 的卸载设置；只删本工具管理的那几个文件名，绝不碰目录里其它文件。
+    managed = {"params.mac", "01_model.mac", "02_static.mac", "03_transient.mac",
+               "04_post.mac", "run.mac"}
+    stale = sorted(n for n in managed - set(files) if (outdir / n).is_file())
+    for n in stale:
+        (outdir / n).unlink()
+    if stale:
+        print(f"  已删除本次不生成的旧宏：{', '.join(stale)}")
     for name, text in files.items():
         (outdir / name).write_text(text, encoding="utf-8")
 

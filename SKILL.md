@@ -3,7 +3,7 @@ name: ansys-apdl-modeling
 description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、crosscheck_l1l2.py（规范模型与宏对拍）、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.5.0
+  version: 2.5.1
   scope: cable-and-truss-structures
 ---
 
@@ -74,6 +74,9 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 三道机器闸门不许用嘴替代：`preflight_report.json`（`PASS`/`WARN`/`BLOCK` + check id）、
 `accept.txt`（门 4/5 逐项判据）、`run_manifest.json`（`NOT_CONFIGURED`/`READY`/`RUNNING`/`COMPLETED`/`FAILED`/`TIMEOUT`/`CANCELLED`/`NOT_EXECUTED`）。
+换分析类型重跑会自动删掉本次不生成的旧宏（如切 `static` 删 `03_transient.mac`）；
+`output.fields` 真正控制导出列，写错列名直接报错。
+
 **返回码 0 不等于 COMPLETED**：2.5.0 起 `run_ansys.py` 还要求日志存在且非空、且本次确实新生成结果文件，
 否则记 `FAILED`；超时记 `TIMEOUT`。`COMPLETED` 只表示 SOLVER 级完成，**工程验收另算**（门 4/5）。契约见 `runtime/`。
 

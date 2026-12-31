@@ -70,6 +70,8 @@
 | `insulators[].length` | 否 | 3.0 | 串长 m；该支点导线节点按此下移 |
 | `insulators[].area` | 否 | 1.0e-3 | 串等效截面积 m²（写入 `SECTYPE,2,LINK`） |
 | `insulators[].mass_kg` | 否 | 按钢密度反算 | 整串质量 kg。给了就反算等效密度 `ρ = m/(A·L)` 写进 `MP,DENS,2`，使串自重可核算；不给按 7850 记账为 ASSUMED。串自重**已计入** `W_TOTAL` |
+| `output.fields` | 否 | 全出 | 只导出点名的列，`TIME_s` 永远保留。可选 `UY_MID_m` `RF_X1_N` `RF_SY_N`（三维另有 `RF_H_N`；有串另有 `SWAY_deg`）。写错列名直接报错；去掉 `UY_MID_m`/`RF_SY_N` 会让门 4/门 5 无数据可判（WARN） |
+| `output.support` | 否 | 1 | 导出步数间隔 |
 | `damping.alpha` | 否 | 0.05 | 质量比例阻尼 1/s |
 | `analysis.type` | 否 | `static` | `static` 或 `transient` |
 | `analysis.t_end` / `dt` | 否 | 2.0 / 1e-3 | 观察时长 s / 积分步长 s |
