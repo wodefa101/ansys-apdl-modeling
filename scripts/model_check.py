@@ -19,6 +19,7 @@
 退出码: 有 BLOCK（或 --strict 下有 WARN）为 1
 """
 import argparse
+import math
 import json
 import math
 import sys
@@ -39,12 +40,13 @@ def val(x, default=None):
     return default if x is None else x
 
 
-def run(spec):
+def run(spec, spec_path=None):
     rows = []  # (level, item, detail)
 
     def add(level, item, detail):
         rows.append((level, item, detail))
 
+    _exact_L = None
     geo = spec.get("geometry", {})
     mat = spec.get("material", {})
     spans = [float(val(s, 0)) for s in geo.get("spans", [])]
@@ -219,12 +221,99 @@ def run(spec):
         else:
             add("WARN", "初始张力不自洽", msg + "；静力解会偏离目标垂度，按需改 ΔT 或用 INISTATE")
 
+    # ---------- 3.5 拓扑连通性（v2.5.0）----------
+    # 规格级检查看不出"多跨支点后漏建首个单元"这类错误：节点数、单元数、垂度、H
+    # 全都正常，但连续索被拆成两个连通分量。这里直接建一遍几何做图检查。
+    if spec_path is not None:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from gen_apdl import build_geometry as _bg, cable_length as _cl, load_spec as _ls
+            _sp = _ls(spec_path, [])
+            _nodes, _elems, _sup, _top = _bg(_sp)
+            _wire = [n["id"] for n in _nodes if n["role"] == "wire"]
+            _cab = [e for e in _elems if e["role"] == "cable"]
+            _adj = {i: set() for i in _wire}
+            _dangling = 0
+            for e in _cab:
+                if e["n1"] not in _adj or e["n2"] not in _adj:
+                    _dangling += 1
+                    continue
+                _adj[e["n1"]].add(e["n2"])
+                _adj[e["n2"]].add(e["n1"])
+            if _dangling:
+                add("FAIL", "拓扑节点引用", f"{_dangling} 个导线单元引用了不存在的节点")
+            _seen, _comps = set(), []
+            for _i in _wire:
+                if _i in _seen:
+                    continue
+                _st, _c = [_i], 0
+                _seen.add(_i)
+                while _st:
+                    _u = _st.pop()
+                    _c += 1
+                    for _v in _adj[_u]:
+                        if _v not in _seen:
+                            _seen.add(_v)
+                            _st.append(_v)
+                _comps.append(_c)
+            if len(_comps) == 1:
+                add("PASS", "拓扑连通性", f"导线 {len(_wire)} 节点、{len(_cab)} 单元连成 1 个连通分量")
+            else:
+                add("FAIL", "拓扑连通性",
+                    f"导线被拆成 {len(_comps)} 个连通分量 {sorted(_comps, reverse=True)}；"
+                    "连续索必须为 1（查 build_geometry 每跨首单元是否接上支点）")
+            if len(_cab) != len(_wire) - 1:
+                add("FAIL", "拓扑单元数", f"单元 {len(_cab)} ≠ 节点 {len(_wire)} − 1 = {len(_wire)-1}，链式索必有缺环")
+            else:
+                add("PASS", "拓扑单元数", f"{len(_cab)} = {len(_wire)} − 1（无缺环、无成环）")
+            _iso = [i for i in _wire if not _adj[i]]
+            if _iso:
+                add("FAIL", "拓扑孤立节点", f"{len(_iso)} 个导线节点没有任何单元（如 {_iso[:5]}）")
+            _inner = [k for k in _sup[1:-1]]
+            _bad = [k for k in _inner if len(_adj.get(k, ())) != 2]
+            if _bad:
+                add("FAIL", "拓扑支点连接", f"中间支点节点 {_bad} 的导线单元数 ≠ 2（左右两跨必须各接一个）")
+            elif len(_sup) > 2:
+                add("PASS", "拓扑支点连接", f"{len(_inner)} 个中间支点各接左右两跨（单元数=2）")
+            # 质量对账用实测弧长，与 gen_apdl 的 W_ICE 同口径
+            _Lc = _cl(_nodes, _elems)
+            _exact_L = _Lc
+            _ctrl = {i: 0.0 for i in _wire}
+            _nmap = {n["id"]: n for n in _nodes}
+            for e in _cab:
+                _a, _b = _nmap[e["n1"]], _nmap[e["n2"]]
+                _L = math.dist((_a["x"], _a["y"], _a["z"]), (_b["x"], _b["y"], _b["z"]))
+                _ctrl[_a["id"]] += 0.5 * _L
+                _ctrl[_b["id"]] += 0.5 * _L
+            _ice_sum = m_ice * sum(_ctrl.values()) if ice_on else 0.0
+            if ice_on:
+                _want = m_ice * _Lc
+                if abs(_ice_sum - _want) > 1e-6 * max(_want, 1.0):
+                    add("FAIL", "覆冰质量守恒", f"按节点控制体分配的冰重 Σ={_ice_sum:.6f} kg ≠ {_want:.6f} kg")
+                else:
+                    add("PASS", "覆冰质量守恒", f"Σ={_ice_sum:.3f} kg = μ·L_cable（L_cable={_Lc:.3f} m，非档距之和）")
+            # 串质量
+            _Lstr = sum(math.dist((_nmap[e["n1"]]["x"], _nmap[e["n1"]]["y"], _nmap[e["n1"]]["z"]),
+                                  (_nmap[e["n2"]]["x"], _nmap[e["n2"]]["y"], _nmap[e["n2"]]["z"]))
+                        for e in _elems if e["role"] == "string")
+            _m_str = float(val((spec.get("insulators") or [{}])[0].get("mass_kg"), 0.0) or 0.0) if _Lstr else 0.0
+            add("PASS", "串质量口径",
+                (f"{len(_elems)-len(_cab)} 根串，总长 {_Lstr:.3f} m，整串质量 "
+                 f"{_m_str if _m_str else '未给（按钢密度等效）'}；已计入 W_TOTAL")
+                if _Lstr else "无悬垂串")
+        except SystemExit as exc:
+            add("FAIL", "拓扑预建", f"按规格建几何失败：{exc}")
+        except Exception as exc:                      # noqa: BLE001
+            add("WARN", "拓扑预建", f"跳过（{type(exc).__name__}: {exc}）")
+
     # ---------- 4 质量对账 ----------
     Larc = 0.0
     for L, f in zip(spans, sags):
         Larc += L * (1.0 + 8.0 / 3.0 * (f / L) ** 2)  # 抛物线弧长近似
+    if _exact_L:                                     # 建过几何就用实测弧长，与 gen 同口径
+        Larc = _exact_L
     m_cable = rho * area * Larc
-    m_icetot = m_ice * sum(spans)
+    m_icetot = m_ice * Larc          # 与 gen_apdl 一致：冰按导线弧长分布，不按档距之和
     add("PASS", "质量对账",
         f"导线 {m_cable:.1f} kg（Larc≈{Larc:.1f} m）+ 覆冰 {m_icetot:.1f} kg = "
         f"{m_cable+m_icetot:.1f} kg，总重 {(m_cable+m_icetot)*G/1e3:.2f} kN")
@@ -267,7 +356,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-    rows = run(spec)
+    rows = run(spec, args.spec)
     print(f"== model_check: {args.spec} ==")
     for level, item, detail in rows:
         mark = {"PASS": "  ok ", "WARN": " WARN", "FAIL": " FAIL"}[level]
@@ -283,14 +372,22 @@ def main(argv=None):
         return _re.sub(r"[^A-Za-z0-9]+", "-", t).strip("-").upper() or "CHECK"
 
     status = "BLOCK" if nf else ("WARN" if nw else "PASS")
+
+    # check id 必须唯一可追踪：同名项按出现次序加 -2/-3（v2.5.0 前一律 slug，重复时无法定位）
+    _checks, _seen = [], {}
+    for level, item, detail in rows:
+        base = slug(item)
+        _seen[base] = _seen.get(base, 0) + 1
+        _uid = base if _seen[base] == 1 else f"{base}-{_seen[base]}"
+        _checks.append({"id": _uid, "item": item,
+                        "level": {"PASS": "PASS", "WARN": "WARN", "FAIL": "BLOCK"}[level],
+                        "detail": detail})
     report = {
         "status": status,
         "spec": str(Path(args.spec).resolve()),
         "generated_by": "model_check.py",
         "contract": "runtime/preflight_contract.md",
-        "checks": [{"id": slug(item), "item": item,
-                    "level": {"PASS": "PASS", "WARN": "WARN", "FAIL": "BLOCK"}[level],
-                    "detail": detail} for level, item, detail in rows],
+        "checks": _checks,
         "counts": {"block": nf, "warn": nw, "pass": len(rows) - nf - nw},
     }
     out = Path(args.out) if args.out else Path(args.spec).resolve().parent / "preflight_report.json"

@@ -1,3 +1,67 @@
+## 2.5.0 — 2026-12-31
+
+**主题：建模可靠性修复版（对照外部审查报告，逐条核过再改）**
+
+修的是"程序能生成、但生成的不是你要的那个有限元模型"这一层问题。逐条结论见
+`references/reliability-review.md`（18 条，含 2 条判为不成立）。
+
+**P0 多跨拓扑（最严重，2.2.0 起一直存在）**
+- `build_geometry()` 第二跨起 `own = nodes[first_new:]` 不含上一跨末端的公共支点节点，
+  **每个中间支点后的首个导线单元被漏建**：235+300 m 算例实得 1069 个单元（应 1070）、
+  导线被拆成两个连通分量 [471, 600]、中间支点导线单元数=1（应 2）。
+  回归 R08/R12/R13 都看不出——它们查的是节点数、弧长、垂度，差 0.5 m 全在容差内。
+- 修法：`own = [nodes[first_new-1]] + nodes[first_new:]`。三跨/三维/多段三个算例均恢复为 1 个连通分量。
+
+**P0 悬垂串材料号 + 质量账**
+- 串单元只写 `SECNUM,2` 不写 `MAT,2`，串沿用材料 1（导线 E/ρ/α 全错）。现在串前 `MAT,2`、串后 `MAT,1`。
+- 补 `MP,ALPX,2`（原来材料 2 的 ALPX 为 0，串不随温度收缩）。
+- `W_TOTAL` 原来只含导线+冰，而串按 `MP,DENS,2`+`ACEL` 有自重 —— 支反力对账系统性偏差。
+  现在 `W_TOTAL = W_CABLE + W_ICE + W_STRING`，四项各自出参。
+- 新增 `insulators[].mass_kg`：给整串质量就反算等效密度，串重可核算；不给按 7850 记账为 ASSUMED。
+
+**P1 覆冰质量分配**
+- 原来 `m_ice·dx·(支点 0.5 / 其余 1.0)`：用名义 `dx`（`NINT(L/dx)` 后实长不等）、中间公共支点只给半份。
+- 改为 `node_control_mass()`：`L_i = Σ(相邻单元实长/2)`，`Σm = μ·L_cable` 严格守恒（1e-6 相对）。
+  该函数由 `gen_apdl` / `spec2model` / `model_check` **共用**，杜绝三处各写一套。
+- `W_ICE` 同步改为按导线弧长 `L_cable` 计（原来按档距之和）。
+
+**P0 证据机制：默认值不再绕过 `--strict`**
+- 原来 `flatten()` 之后 `setdefault` 补默认值，**不进台账**：删光 material 与 initial_tension
+  后 `--strict` 仍成功，用的却是 E=7e10、面积 6e-4、dT=25 K。
+- 现在所有默认值经 `_dflt()` 写 `ASSUMED` 台账：关键项（E/ρ/α/area/sag/dT/冰/瞬态阻尼/分析类型）
+  在 strict 下拒收；非受力项（dx/nu/输出间隔/名称/挂点高程/直线段方位）记账放行。
+- `initial_tension.dT` 缺省统一为 0（原来 gen=25 K、model_check=0，两处不一致）。
+
+**P0 输入校验与注入**
+- `analysis.unload.target` 白名单 `{ice,cable}`：原来拼错会静默变成 `CMSEL,S,E_CABLE`（杀导线）。
+- `analysis.unload` 未知字段报错：原来写 `x_from/x_to`（旧名）之外的自造键会被忽略并退化成整跨卸载。
+  旧名仍接受但 `WARN` 提示改成 `s_from/s_to`。
+- 区间 `0 ≤ s_from < s_to ≤ L_total`；`dt>0`、`t_end>dt`、`spans>0`、`dx>0`、`sag>0`、`E/rho/area>0`。
+- `name` 白名单 `^[A-Za-z0-9_]{1,40}$`：原来 `"bad\n/EXIT,NOSAVE"` 会把 `/EXIT` 写进宏。
+  注释文本统一走 `cmt()` 去换行。
+
+**P0 执行状态真实性（`run_ansys.py`）**
+- 原来只判"返回码 0 + 日志无 ERROR"，假求解器（`exit 0`，无日志无结果）照样标 `COMPLETED`。
+- 现在还要：日志存在且非空、本次至少新生成一个 `.rst/.db/.csv`，否则 `FAILED` 并逐条列原因；
+  未更新的旧 `out_*.csv` 会被点名。新增 `--timeout`（默认 3600 s），超时记 `TIMEOUT`。
+- `COMPLETED` 的语义写死在输出里：**SOLVER 级完成，不等于工程验收通过**（门 4/5 另算）。
+
+**P1 其它机器判据**
+- `model_check` 新增：拓扑连通分量、单元数=节点数−1、中间支点连接、覆冰质量守恒、串质量口径；
+  质量对账改用实测弧长；check id 重名自动加 `-2/-3`。
+- `spec2model` 新增 TCP-01…03（节点引用完整性、单连通、链式一致性），不通过直接 SystemExit。
+- 新增 `scripts/crosscheck_l1l2.py`：L1 `model.json` 与 L3 宏逐节点坐标/单元连接/逐节点冰质量/MAT1 参数对拍。
+- `csv_selfcheck`：0 数据行、NaN/Inf、时间首值≠0 都是硬错误；新增 `--expect-t-end`。
+
+**回归**
+- 新增 R19（拓扑连通性 + "删掉该单元必须变 2 分量"的敏感性反例）、R20（`MAT,2` 位置 + 四项质量自洽）、
+  R21（默认值入台账 + strict 拒收）、R22（名称注入/target 拼错/未知字段三拒）、R23（假求解器不许 COMPLETED，真产出才 COMPLETED）、
+  R24（空 CSV / Inf 必须报错）、R25（L1/L3 对拍，负例改 1 mm 必须失败）。
+- 基线由 `FAIL 0 / PASS 14 / SKIP 3` 变为 `FAIL 0 / PASS 21 / SKIP 3`。
+
+**未修（写清，不当成已完成）**：生成器仍直接读 L2（L1 不是唯一数据源，只做到机器对拍）；
+仍无真 MAPDL 端到端（R09 SKIP）；R05/R07 仍未自动化；`gen_apdl` 不清理旧瞬态宏；`output.fields` 未真正控制输出列。
+
 ## 2.4.0 — 2026-12-30
 
 **新增 `scripts/check_results.py`：门 4 / 门 5 的机器判据**

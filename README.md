@@ -1,6 +1,6 @@
 # ansys-apdl-modeling
 
-> v2.4.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.5.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
 一个给 AI Agent 用的 ANSYS APDL 建模 Skill（索体系，平面或空间折线线路）：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
@@ -27,6 +27,8 @@ python3 scripts/gen_apdl.py assets/specs/single_span_ice.json -o run/case1 --str
 
 # 2b（可选）参数化规格 → 规范模型 model.json，按 JSON Schema 校验
 python3 scripts/spec2model.py assets/specs/single_span_ice.json -o run/case1 --validate
+# 2c L1（model.json）与 L3（生成的宏）逐节点/单元/质量/材料对拍，必须一致
+python3 scripts/crosscheck_l1l2.py run/case1
 
 # 3 跑（先 --dry-run 看命令）
 python3 scripts/run_ansys.py run/case1/run.mac --dry-run
@@ -52,6 +54,16 @@ python3 scripts/build_package.py --verify ~/.claude/skills/ansys-apdl-modeling
 生成物：`params.mac` / `01_model.mac` / `02_static.mac` / `03_transient.mac` / `04_post.mac` / `run.mac` /
 `spec_used.json` / `provenance.json` / `evidence_ledger.csv` / `preflight_report.json` / `run_manifest.json`。
 `run.mac` 是唯一入口，删掉结果文件后一条命令能重跑。
+
+## 2.5.0 修了什么（可靠性）
+
+外部审查提了 18 条，逐条核过：**15 条成立并已修，2 条不成立，1 条属架构改造未做**。
+最严重的是多跨拓扑：2.2.0 起每个中间支点后的首个导线单元被漏建，导线被拆成两个连通分量，
+而 R08/R12/R13 全 PASS（差 0.5 m 在容差内）。其余：串缺 `MAT,2`、`W_TOTAL` 漏串自重、
+覆冰质量用名义 `dx` 且中间支点只给半份、默认值绕过 `--strict`、卸载 target 拼错变杀导线、
+模型名可注入 `/EXIT`、假求解器仍标 `COMPLETED`、空 CSV 能过。
+逐条结论与复现命令见 `references/reliability-review.md`；**仍未做**的也列在那里（生成器不吃 L1、
+无真 MAPDL 端到端、R05/R07 未自动化）。
 
 ## 两条机器闸门
 
@@ -111,7 +123,7 @@ scripts/            gen_apdl / spec2model / model_check / brief_lint / apdl_lint
 schemas/            model_spec.schema.json（L1 规范模型 JSON Schema）
 runtime/            preflight_contract.md、adapter_contract.md（两道机器闸门的契约）
 templates/          evidence_ledger.csv、run_manifest.json（台账与运行清单字段）
-tests/              acceptance_matrix.md（R01–R09 用例清单）、run_regression.py（可执行回归）
+tests/              acceptance_matrix.md（R01–R25 用例清单）、run_regression.py（可执行回归）
 prompts/            读图抽取 / APDL 生成 / 力学复核 三个提示词
 references/         单元与截面、网格与边界、求解控制、后处理导出、索结构、错指纹库、力学理想化、拓扑几何、版本兼容、验证确认、命令页码
 workflows/          01 图→任务书 … 06 诊断与修正
@@ -122,6 +134,7 @@ examples/           一份填完的任务书示例
 ## 适用范围（说清楚边界）
 
 - **支持**：索/导线/绝缘子串/覆冰集中质量/按区段卸载，单跨与多跨连续索，静力 + 瞬态。
+- **未验证**：生成物从未在真实 MAPDL 上端到端跑过（R09 一直 SKIP）。本仓库的"通过"只表示代码实现与机器判据通过，不等于 ANSYS 求解验证通过。
 - **未支持**：桁架/刚架/板壳/实体的自动建模（图上读不出厚度、配筋、截面尺寸，硬做等于编参数）；斜拉、横担、塔身需手改生成的宏。
 - **识图不是自动识别**：本 skill 做的是"分状态读图 + 逼人确认"，不是训练检测器做图元自动抽取。
 - 语法面向 2021R1 及以后（含 2022R1、2024R2）；`run_ansys.py` 自动探测本机 `ansys###`，

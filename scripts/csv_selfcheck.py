@@ -36,6 +36,7 @@ def main(argv=None):
     ap.add_argument("--time", default=None, help="时间列字段名")
     ap.add_argument("--field", action="append", default=[], help="要统计的字段，可重复")
     ap.add_argument("--expect-rows", type=int, default=None, help="期望数据行数")
+    ap.add_argument("--expect-t-end", type=float, default=None, help="期望末时刻（s）")
     args = ap.parse_args(argv)
 
     p = Path(args.csv_file)
@@ -57,6 +58,11 @@ def main(argv=None):
     print(f"表头: {header}")
     print(f"数据行: {len(data)}")
 
+    if not data:
+        # 只有表头 = 没导出任何结果（*VWRITE 未执行 / 后处理没跑 / 文件是旧的）
+        print("\n硬错误:")
+        print("  - 数据行为 0：只有表头，没有任何结果行")
+        return 1
     if len(set(header)) != len(header):
         hard.append("表头存在重名字段")
     if args.expect_rows is not None and len(data) != args.expect_rows:
@@ -75,6 +81,9 @@ def main(argv=None):
         vals, empty = [], 0
         for r in data:
             v = to_float(r[i]) if i < len(r) else None
+            if v is not None and (v != v or v in (float("inf"), float("-inf"))):
+                hard.append(f"字段 {name} 出现 NaN/Inf（发散或除零的典型症状）")
+                v = None
             if v is None:
                 empty += 1
             else:
@@ -99,6 +108,10 @@ def main(argv=None):
                     print(f"时间步长: min={min(ds):.6g} max={max(ds):.6g} "
                           f"均值={sum(ds)/len(ds):.6g} {'(等距)' if abs(max(ds)-min(ds)) < 1e-9*max(ds) else '(不等距，按时间列对齐)'}")
             print(f"时间范围: {t[0]:.6g} -> {t[-1]:.6g}")
+            if abs(t[0]) > 1e-12:
+                hard.append(f"时间列首值 {t[0]:.6g} 不为 0：静力段被并进了时程，或列取错")
+            if args.expect_t_end and abs(t[-1] - args.expect_t_end) > 1e-6 * max(abs(args.expect_t_end), 1.0):
+                hard.append(f"末时刻 {t[-1]:.6g} 与期望 {args.expect_t_end:g} 不一致")
 
     for name in args.field:
         v = column(name)

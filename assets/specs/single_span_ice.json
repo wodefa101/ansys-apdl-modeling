@@ -1,34 +1,136 @@
 {
   "name": "cable_single",
   "geometry": {
-    "spans": [{"value": 200.0, "unit": "m", "state": "GIVEN", "source": "示例：单跨档距", "locator": "示例图 尺寸链"}],
-    "dx": {"value": 0.5, "unit": "m", "state": "ASSUMED", "source": "按 1/400 档距取单元长", "confirmed": true},
-    "sag": {"value": 6.0, "unit": "m", "state": "GIVEN", "source": "示例：跨中弧垂", "locator": "示例图 标注"}
+    "spans": [
+      {
+        "value": 200.0,
+        "unit": "m",
+        "state": "GIVEN",
+        "source": "示例：单跨档距",
+        "locator": "示例图 尺寸链"
+      }
+    ],
+    "dx": {
+      "value": 0.5,
+      "unit": "m",
+      "state": "ASSUMED",
+      "source": "按 1/400 档距取单元长",
+      "confirmed": true
+    },
+    "sag": {
+      "value": 6.0,
+      "unit": "m",
+      "state": "GIVEN",
+      "source": "示例：跨中弧垂",
+      "locator": "示例图 标注"
+    }
   },
   "material": {
-    "E": {"value": 7.0e10, "unit": "Pa", "state": "ASSUMED", "source": "钢芯铝绞线量级", "confirmed": true},
-    "rho": {"value": 3200.0, "unit": "kg/m3", "state": "ASSUMED", "source": "等效密度", "confirmed": true},
-    "alpha": {"value": 1.2e-5, "unit": "1/K", "state": "ASSUMED", "source": "线膨胀系数", "confirmed": true},
-    "area": {"value": 6.0e-4, "unit": "m2", "state": "ASSUMED", "source": "等效截面积", "confirmed": true},
-    "link_tension_only": {"value": false, "state": "ASSUMED", "source": "默认拉压；下垂碰地时改 true", "confirmed": true}
+    "E": {
+      "value": 70000000000.0,
+      "unit": "Pa",
+      "state": "ASSUMED",
+      "source": "钢芯铝绞线量级",
+      "confirmed": true
+    },
+    "rho": {
+      "value": 3200.0,
+      "unit": "kg/m3",
+      "state": "ASSUMED",
+      "source": "等效密度",
+      "confirmed": true
+    },
+    "alpha": {
+      "value": 1.2e-05,
+      "unit": "1/K",
+      "state": "ASSUMED",
+      "source": "线膨胀系数",
+      "confirmed": true
+    },
+    "area": {
+      "value": 0.0006,
+      "unit": "m2",
+      "state": "ASSUMED",
+      "source": "等效截面积",
+      "confirmed": true
+    },
+    "link_tension_only": {
+      "value": false,
+      "state": "ASSUMED",
+      "source": "默认拉压；下垂碰地时改 true",
+      "confirmed": true
+    }
   },
   "initial_tension": {
     "method": "temperature",
-    "dT": {"value": 79.8, "unit": "K", "state": "DERIVED", "source": "由 H=wL²/(8f)=40.2 kN 反算，α·ΔT=H/EA", "confirmed": true}
+    "dT": {
+      "value": 79.8,
+      "unit": "K",
+      "state": "DERIVED",
+      "source": "由 H=wL²/(8f)=40.2 kN 反算，α·ΔT=H/EA",
+      "confirmed": true
+    }
   },
   "ice": {
-    "enabled": {"value": true, "state": "GIVEN", "source": "示例：带覆冰工况"},
-    "kg_per_m": {"value": 3.0, "unit": "kg/m", "state": "ASSUMED", "source": "等效覆冰线质量", "confirmed": true}
+    "enabled": {
+      "value": true,
+      "state": "GIVEN",
+      "source": "示例：带覆冰工况"
+    },
+    "kg_per_m": {
+      "value": 3.0,
+      "unit": "kg/m",
+      "state": "ASSUMED",
+      "source": "等效覆冰线质量",
+      "confirmed": true
+    }
   },
   "analysis": {
     "type": "transient",
-    "t_end": {"value": 2.0, "unit": "s", "state": "ASSUMED", "source": "覆盖首峰", "confirmed": true},
-    "dt": {"value": 0.001, "unit": "s", "state": "ASSUMED", "source": "1 ms 积分步", "confirmed": true},
+    "t_end": {
+      "value": 2.0,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "覆盖首峰",
+      "confirmed": true
+    },
+    "dt": {
+      "value": 0.001,
+      "unit": "s",
+      "state": "ASSUMED",
+      "source": "1 ms 积分步",
+      "confirmed": true
+    },
     "unload": {
       "target": "ice",
-      "x_from": {"value": 95.0, "unit": "m", "state": "ASSUMED", "source": "跨中 10 m 带", "confirmed": true},
-      "x_to": {"value": 105.0, "unit": "m", "state": "ASSUMED", "source": "跨中 10 m 带", "confirmed": true}
+      "s_from": {
+        "value": 95.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "跨中 10 m 带",
+        "confirmed": true
+      },
+      "s_to": {
+        "value": 105.0,
+        "unit": "m",
+        "state": "ASSUMED",
+        "source": "跨中 10 m 带",
+        "confirmed": true
+      }
     }
   },
-  "output": {"fields": ["UY"]}
+  "output": {
+    "fields": [
+      "UY"
+    ]
+  },
+  "damping": {
+    "alpha": {
+      "value": 0.05,
+      "unit": "1/s",
+      "state": "ASSUMED",
+      "source": "无试验阻尼比，按 α 与 T_d≈2.1 s 折 ζ≈0.96% 示例取值",
+      "confirmed": true
+    }
+  }
 }

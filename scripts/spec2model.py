@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_apdl import build_geometry, flatten, load_spec  # noqa: E402
+from gen_apdl import build_geometry, flatten, load_spec, node_control_mass  # noqa: E402
 
 
 def ev(source, region=None, status="DERIVED", confidence="high", rationale=None):
@@ -84,23 +84,62 @@ def build(spec, src_name):
 
     ice = spec.get("ice", {})
     if ice.get("enabled") and float(ice.get("kg_per_m", 0.0)) > 0:
-        dx = float(geo["dx"])
+        # 与 gen_apdl 同一函数、同一口径（v2.5.0 前这里另写了一套"名义 dx、支点取半份"，
+        # 与生成器不一致，L1/L2 两套数据对不上）
         m = float(ice["kg_per_m"])
-        ends = set(sup_ids)
+        lumps = node_control_mass(nodes, elems, m)
         for n in nodes:
             if n["role"] != "wire":
                 continue
-            mass = m * dx * (0.5 if n["id"] in ends else 1.0)
-            model["mass"].append({"node": f"N{n['id']}", "value": round(mass, 6), "unit": "kg",
-                                  "kind": "ice",
-                                  "evidence": ev(f"{src_name}:ice.kg_per_m×dx，支点取半份")})
+            model["mass"].append({"node": f"N{n['id']}", "value": round(lumps[n["id"]], 6),
+                                  "unit": "kg", "kind": "ice",
+                                  "evidence": ev(f"{src_name}:ice.kg_per_m × 节点控制体长度"
+                                                 "（Σ相邻单元实长/2）")})
 
     for it in spec.get("insulators", []) or []:
         model["assumptions"].append({
             "item": "insulator_string", "value": {"length": it.get("length"),
                                                   "area": it.get("area")},
             "status": "ASSUMED", "impact": "串质量与摆动周期",
-            "note": "单根 LINK180 近似，串自重未含"})
+            "note": "单根 LINK180 等效钢杆；串自重已计入（MP,DENS + ACEL 产生，"
+                    "并计入 W_TOTAL）；整串质量可用 insulators[].mass_kg 反算等效密度"})
+
+    # ---- 拓扑与引用完整性（v2.5.0）：节点引用必须存在、连续索必须 1 个连通分量 ----
+    ids = {n["id"] for n in nodes}
+    bad_ref = [e["id"] for e in elems if e["n1"] not in ids or e["n2"] not in ids]
+    if bad_ref:
+        raise SystemExit(f"单元 {bad_ref[:5]} 引用了不存在的节点")
+    adj = {n["id"]: set() for n in nodes if n["role"] == "wire"}
+    for e in elems:
+        if e["role"] == "cable":
+            adj[e["n1"]].add(e["n2"])
+            adj[e["n2"]].add(e["n1"])
+    seen, comps = set(), 0
+    for i in adj:
+        if i in seen:
+            continue
+        comps += 1
+        st = [i]
+        seen.add(i)
+        while st:
+            u = st.pop()
+            for v in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    st.append(v)
+    if comps != 1:
+        raise SystemExit(f"导线被拆成 {comps} 个连通分量，连续索必须为 1（查多跨支点后首单元）")
+    ncab = sum(1 for e in elems if e["role"] == "cable")
+    if ncab != len(adj) - 1:
+        raise SystemExit(f"导线单元 {ncab} ≠ 节点 {len(adj)} − 1，链式索必有缺环")
+    model["checks"].extend([
+        {"id": "TCP-01", "check": "member node references exist", "result": "PASS",
+         "detail": f"{len(elems)} 个单元两端节点均在 nodes 中"},
+        {"id": "TCP-02", "check": "wire topology single component", "result": "PASS",
+         "detail": f"{len(adj)} 节点 / {ncab} 单元 / 1 个连通分量"},
+        {"id": "TCP-03", "check": "chain consistency", "result": "PASS",
+         "detail": f"单元数 = 节点数 − 1 = {ncab}"},
+    ])
 
     model["assumptions"].append({"item": "geometry", "status": "DERIVED",
                                  "value": "parabola", "impact": "垂度大于 1/8 档距时偏差大",

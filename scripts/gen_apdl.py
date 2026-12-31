@@ -27,6 +27,7 @@ UNKNOWN 一律拒绝生成（要求补资料）；ASSUMED 未 confirmed 时告�
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -110,19 +111,53 @@ def gate_provenance(ledger, strict):
     return assumed, unmarked
 
 
+def _dflt(node, ledger, key, value, note, prefix="", block=True):
+    """取 node[key]；缺失就补默认值并**记一条 ASSUMED 台账**。
+
+    v2.5.0 起默认值不再在台账之外静默补入：写台账后 `--strict` 会自动
+    拒绝未确认的 ASSUMED，等价于"缺参数不许出模型"。
+    """
+    path = f"{prefix}.{key}" if prefix else key
+    # block=True：--strict 会拒（受力/边界/初张力等关键项）
+    # block=False：仅记账放行（网格步长、泊松比、导出间隔、直线段方位等非受力项）
+    if key not in node or node[key] is None:
+        node[key] = value
+        ledger.append({"path": path, "state": "ASSUMED", "value": value, "unit": "",
+                       "source": f"生成器默认值（规格里未给）：{note}", "locator": "",
+                       "confidence": "low", "rationale": "缺该参数无法建模，取通用工程默认值",
+                       "impact": ("该值直接参与计算，必须按实际材料/图纸/规程改写" if block
+                                  else "不改变受力结果，仅影响网格/输出"),
+                       "confirmed": not block})
+    return node[key]
+
+
 def load_spec(path, ledger=None):
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    spec = flatten(raw, ledger if ledger is not None else [])
+    ledger = ledger if ledger is not None else []
+    spec = flatten(raw, ledger)
     geo = spec.setdefault("geometry", {})
     if "spans" not in geo:
         geo["spans"] = [geo.get("span", 200.0)]
     geo["spans"] = [float(s) for s in geo["spans"]]
-    geo.setdefault("dx", 0.5)
-    geo.setdefault("supports_y", [0.0] * (len(geo["spans"]) + 1))
-    if len(geo["supports_y"]) != len(geo["spans"]) + 1:
-        raise SystemExit("geometry.supports_y 的长度必须等于 spans 数 + 1")
+    if not geo["spans"] or min(geo["spans"]) <= 0:
+        raise SystemExit(f"geometry.spans 必须全为正数，当前 {geo['spans']}")
+    if float(_dflt(geo, ledger, "dx", 0.5, "单元名义长度 0.5 m", prefix="geometry", block=False)) <= 0:
+        raise SystemExit(f"geometry.dx 必须为正，当前 {geo['dx']}")
 
-    bear = geo.pop("bearings", geo.pop("bearing", 0.0))
+    sy = _dflt(geo, ledger, "supports_y", [0.0] * (len(geo["spans"]) + 1),
+               "各支点横担挂点高程；全 0 = 无高差", prefix="geometry", block=False)
+    if len(sy) != len(geo["spans"]) + 1:
+        raise SystemExit("geometry.supports_y 的长度必须等于 spans 数 + 1（每个支点一个）")
+
+    bear = geo.pop("bearings", geo.pop("bearing", None))
+    if bear is None:
+        bear = [0.0] * len(geo["spans"])
+        ledger.append({"path": "geometry.bearings", "state": "ASSUMED", "value": bear,
+                       "unit": "deg", "source": "生成器默认值（规格里未给）：按直线段",
+                       "locator": "", "confidence": "low",
+                       "rationale": "未给方位角时按直线段建模",
+                       "impact": "漏转角会让平面位置偏（要建转角必须显式给 bearings）",
+                       "confirmed": True})
     if isinstance(bear, (int, float)):
         bear = [float(bear)] * len(geo["spans"])
     else:
@@ -132,27 +167,124 @@ def load_spec(path, ledger=None):
     geo["bearings"] = bear
 
     mat = spec.setdefault("material", {})
-    for k, v in (("E", 7.0e10), ("rho", 3200.0), ("alpha", 1.2e-5), ("area", 6.0e-4), ("nu", 0.3)):
-        mat.setdefault(k, v)
+    for k, v, note in (("E", 7.0e10, "70 GPa（铝绞线量级）"), ("rho", 3200.0, "钢芯铝绞线等效密度"),
+                       ("alpha", 1.2e-5, "1.2e-5 /K"), ("area", 6.0e-4, "600 mm²"),
+                       ("nu", 0.3, "泊松比")):
+        _dflt(mat, ledger, k, v, note, prefix="material",
+               block=(k != "nu"))
+    for k in ("E", "rho", "area"):
+        if float(mat[k]) <= 0:
+            raise SystemExit(f"material.{k} 必须为正，当前 {mat[k]}")
 
-    sag = geo.get("sag")
-    if sag is None:
-        ratio = geo.get("sag_ratio", 0.03)
-        sag = [ratio * s for s in geo["spans"]] if isinstance(ratio, (int, float)) else list(ratio)
-    elif isinstance(sag, (int, float)):
-        sag = [float(sag)] * len(geo["spans"])
+    if geo.get("sag") is None:
+        ratio = _dflt(geo, ledger, "sag_ratio", 0.03, "垂度比 3%", prefix="geometry")
+        sag = ([float(ratio) * s for s in geo["spans"]]
+               if isinstance(ratio, (int, float)) else list(ratio))
+    else:
+        sag = geo["sag"]
+        if isinstance(sag, (int, float)):
+            sag = [float(sag)] * len(geo["spans"])
     if len(sag) != len(geo["spans"]):
         raise SystemExit("geometry.sag 的个数必须等于 spans 数")
+    if min(sag) <= 0:
+        raise SystemExit(f"geometry.sag 必须为正，当前 {sag}")
     geo["sag"] = [float(s) for s in sag]
 
-    spec.setdefault("initial_tension", {"method": "temperature", "dT": 25.0})
-    spec.setdefault("ice", {"enabled": False, "kg_per_m": 0.0})
+    it = spec.setdefault("initial_tension", {})
+    meth = _dflt(it, ledger, "method", "temperature", "温度法施加初张力", prefix="initial_tension")
+    if meth not in ("temperature", "strain"):
+        raise SystemExit(f"initial_tension.method='{meth}' 不支持，只能是 temperature/strain")
+    # 默认 dT=0 与 model_check 一致（v2.4.0 前此处 25 K、model_check 0，两处口径不一致）
+    _dflt(it, ledger, "dT", 0.0, "初始温差；0 = 不预张", prefix="initial_tension")
+
+    ice = spec.setdefault("ice", {"enabled": False, "kg_per_m": 0.0})
+    if ice.get("enabled") and float(ice.get("kg_per_m") or 0.0) <= 0:
+        raise SystemExit("ice.enabled=true 但 ice.kg_per_m 缺失或非正")
     spec.setdefault("insulators", [])
-    spec.setdefault("damping", {"alpha": 0.05})
-    spec.setdefault("analysis", {"type": "static"})
-    spec.setdefault("output", {"support": 1})
-    spec.setdefault("name", "apdl_case")
+    an = spec.setdefault("analysis", {})
+    typ = _dflt(an, ledger, "type", "static", "静力", prefix="analysis")
+    if typ not in ("static", "transient"):
+        raise SystemExit(f"analysis.type='{typ}' 不支持，只能是 static/transient")
+    dmp = spec.setdefault("damping", {})
+    # 静力不需要阻尼，不阻断；瞬态时 α 直接决定 ζ，必须显式给
+    _dflt(dmp, ledger, "alpha", 0.05, "Rayleigh α；ζ 需按试验/规范另定",
+          prefix="damping", block=(typ == "transient"))
+    _dflt(spec.setdefault("output", {}), ledger, "support", 1, "导出步数间隔",
+          prefix="output", block=False)
+    name = _dflt(spec, ledger, "name", "apdl_case", "jobname/文件名", block=False)
+    check_name(name)
     return spec
+
+
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+
+
+def check_name(name):
+    """模型名会直接拼进 /FILNAME 与文件名，必须白名单，禁止换行/逗号/斜杠注入。"""
+    if not isinstance(name, str) or not SAFE_NAME.match(name):
+        raise SystemExit(
+            f"name='{name}' 不合法：只允许字母、数字、下划线，长度 1~40。"
+            "该值会写进 /FILNAME 与输出文件名，含换行、逗号、空格、斜杠会改变 APDL 行为。")
+
+
+TARGETS = ("ice", "cable")
+UNLOAD_KEYS = {"target", "s_from", "s_to", "stages", "note"}
+UNLOAD_ALIAS = {"x_from": "s_from", "x_to": "s_to"}   # 旧名，仍接受但告警
+
+
+def assert_target(tgt):
+    """卸载目标必须白名单。v2.5.0 前 target 拼错会静默落到 E_CABLE（杀导线）。"""
+    if tgt not in TARGETS:
+        raise SystemExit(
+            f"analysis.unload.target='{tgt}' 不合法，只能是 {'/'.join(TARGETS)}。"
+            "（拼错时旧版本会静默变成卸载导线，模型还在跑但物理意义已错）")
+
+
+def check_unload(un, Ltot):
+    """卸载段落整体校验：未知字段、目标、区间、方向。"""
+    if not un:
+        return
+    old = set(un) & set(UNLOAD_ALIAS)
+    if old:
+        print(f"WARN: analysis.unload 用了旧字段名 {sorted(old)}，请改成 "
+              f"{sorted(UNLOAD_ALIAS[k] for k in old)}（三维折线上按 x 取区间会串档）",
+              file=sys.stderr)
+    bad = set(un) - UNLOAD_KEYS - set(UNLOAD_ALIAS)
+    if bad:
+        raise SystemExit(
+            f"analysis.unload 里有未知字段 {sorted(bad)}；只允许 {sorted(UNLOAD_KEYS)}。"
+            "（v2.5.0 起未识别字段直接报错：以前写 x_from/x_to 会被忽略并退化成"
+            "整跨卸载，看不出错）")
+    if "target" in un:
+        assert_target(un["target"])
+    s0 = float(un.get("s_from", 0.0))
+    s1 = float(un.get("s_to", Ltot))
+    if not (0.0 <= s0 < s1 <= Ltot + 1e-6):
+        raise SystemExit(f"卸载区间必须满足 0 ≤ s_from < s_to ≤ 总长 {Ltot:g} m，"
+                         f"当前 [{s0:g}, {s1:g}]")
+
+
+def cmt(text):
+    """注释安全化：去掉换行与行首的 ! ，防止备注里夹带 APDL 命令。"""
+    return " ".join(str(text).replace("\r", " ").split())[:120]
+
+
+def node_control_mass(nodes, elems, mu):
+    """把线质量 μ 按"节点控制体"分到节点：L_i = Σ(相邻单元实长/2)，ΣL_i = L_cable。
+
+    端点自然只取一份半长，中间公共支点自然得到左右各半份之和。
+    gen_apdl / spec2model / model_check 共用这一个口径，避免三处各写一套。
+    """
+    nmap = {n["id"]: n for n in nodes}
+    ctrl = {n["id"]: 0.0 for n in nodes if n["role"] == "wire"}
+    for e in elems:
+        if e["role"] != "cable":
+            continue
+        a, b = nmap[e["n1"]], nmap[e["n2"]]
+        L = math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"]))
+        ctrl[a["id"]] += 0.5 * L
+        ctrl[b["id"]] += 0.5 * L
+    return {k: mu * v for k, v in ctrl.items()}
 
 
 def build_geometry(spec):
@@ -210,7 +342,11 @@ def build_geometry(spec):
                           "z": z_cursor + L * t * uz,
                           "s": s_cursor + L * t,      # 沿线弧长坐标（平面累计档距）
                           "role": "wire"})
-        own = nodes[first_new:]
+        # 本跨导线节点（含两端支点）。第二跨起，j=0 的支点节点是由上一跨
+        # 末尾创建的，这里必须把它接回来，否则支点→本跨首节点之间的单元
+        # 会漏建，连续索被拆成两个连通分量（v2.5.0 修复）。
+        own = (nodes[first_new:] if si == 0
+               else [nodes[first_new - 1]] + nodes[first_new:])
         for a, b_ in zip(own, own[1:]):
             eid += 1
             elems.append({"id": eid, "n1": a["id"], "n2": b_["id"], "etype": 1, "role": "cable"})
@@ -247,7 +383,7 @@ def num(v):
     return f"{v:.10g}"
 
 
-def gen(spec, outdir: Path):
+def gen(spec, outdir: Path, ledger=None):
     geo, mat = spec["geometry"], spec["material"]
     nodes, elems, sup_ids, top_ids = build_geometry(spec)
     cable = [e for e in elems if e["role"] == "cable"]
@@ -262,14 +398,45 @@ def gen(spec, outdir: Path):
     ice = spec["ice"]
     ice_on = bool(ice.get("enabled")) and float(ice.get("kg_per_m", 0.0)) > 0
     m_ice = float(ice.get("kg_per_m", 0.0))
-    w_cable = mat["rho"] * mat["area"] * cable_length(nodes, elems) * G
-    w_ice = m_ice * Ltot * G if ice_on else 0.0
+    Lcable = cable_length(nodes, elems)
+    w_cable = mat["rho"] * mat["area"] * Lcable * G
+    # 覆冰按实际导线长度（沿弧长）分布，不是按水平档距之和
+    w_ice = m_ice * Lcable * G if ice_on else 0.0
 
+    # ---- 覆冰集中质量：按节点控制体（相邻单元实长的一半之和）分配 ----
+    # v2.5.0 前：m_ice*dx*（支点 0.5 / 其余 1.0）——用名义 dx、中间公共支点也只给半份，
+    # 与理论总量对不上。现改为 L_i = Σ(相邻单元实长/2)，Σ L_i = L_cable（严格守恒），
+    # 中间支点自然得到左右两侧各半份之和。
     ice_mass = {}
     if ice_on:
-        ends = set(sup_ids)
-        for n in wire_nodes:
-            ice_mass[n["id"]] = m_ice * dx * (0.5 if n["id"] in ends else 1.0)
+        ice_mass = node_control_mass(nodes, elems, m_ice)
+        _sum = sum(ice_mass.values())
+        if abs(_sum - m_ice * Lcable) > 1e-6 * max(m_ice * Lcable, 1.0):
+            raise SystemExit(f"覆冰质量不守恒：Σ={_sum:.6f} kg，应为 {m_ice * Lcable:.6f} kg")
+
+    # ---- 悬垂串质量：按材料密度经 ACEL 产生自重，必须计入 W_TOTAL ----
+    nmap0 = {n["id"]: n for n in nodes}
+    ins_area = float(spec["insulators"][0].get("area", 1.0e-3)) if string else 0.0
+    ins_mass = spec["insulators"][0].get("mass_kg") if string else None
+    L_str = sum(math.dist((nmap0[e["n1"]]["x"], nmap0[e["n1"]]["y"], nmap0[e["n1"]]["z"]),
+                          (nmap0[e["n2"]]["x"], nmap0[e["n2"]]["y"], nmap0[e["n2"]]["z"]))
+                for e in string)
+    if string:
+        if ins_mass is not None and float(ins_mass) > 0 and L_str > 0:
+            dens_str = float(ins_mass) / (ins_area * L_str)   # 由整串质量反算等效密度
+        else:
+            dens_str = 7850.0
+            (ledger if ledger is not None else []).append({"path": "insulators[0].mass_kg", "state": "ASSUMED",
+                           "value": dens_str * ins_area * L_str, "unit": "kg",
+                           "source": "未给整串质量，按钢密度 7850 kg/m³ 与给定截面积算等效密度",
+                           "locator": "", "confidence": "low",
+                           "rationale": "串自重经 MP,DENS + ACEL 进入模型并计入 W_TOTAL",
+                           "impact": "串重占 W_TOTAL 的几 %，影响支反力对账与卸载后质量差",
+                           "confirmed": False})
+        w_string = dens_str * ins_area * L_str * G
+    else:
+        w_string = 0.0
+        dens_str = 7850.0
 
     files = {}
 
@@ -291,7 +458,8 @@ def gen(spec, outdir: Path):
     p(f"MS_ICE_KGM   = {num(m_ice if ice_on else 0.0)}")
     p(f"W_CABLE      = {num(w_cable)}")
     p(f"W_ICE        = {num(w_ice)}")
-    p(f"W_TOTAL      = {num(w_cable + w_ice)}")
+    p(f"W_STRING     = {num(w_string)}")
+    p(f"W_TOTAL      = {num(w_cable + w_ice + w_string)}")
     ana = spec["analysis"]
     p(f"SOL_ALPHA    = {num(float(spec['damping'].get('alpha', 0.05)))}")
     p(f"SOL_DT       = {num(float(ana.get('dt', 1.0e-3)))}")
@@ -335,9 +503,10 @@ def gen(spec, outdir: Path):
         m("ET,3,LINK180            ! 悬垂串：pin-pin 只承轴力")
         m("SECTYPE,2,LINK")
         m(f"SECDATA,{num(float(spec['insulators'][0].get('area', 1.0e-3)))}")
-        m("MP,EX,2,2.0E11")
+        m("MP,EX,2,2.0E11          ! 悬垂串按等效钢杆（pin-pin 只承轴力）")
         m("MP,PRXY,2,0.3")
-        m("MP,DENS,2,7850.0")
+        m(f"MP,DENS,2,{num(dens_str)}   ! 由整串质量反算的等效密度，使串自重可核算")
+        m("MP,ALPX,2,1.2E-5        ! 缺这一行时材料 2 的 ALPX 为 0，串不随温度收缩")
     if ice_mass:
         m("ET,2,MASS21             ! 覆冰集中质量：3-D、无转动惯量")
         m("KEYOPT,2,3,2            ! KEYOPT(3)=2：自由度仅 UX/UY/UZ，实常数只有 MASS")
@@ -357,8 +526,10 @@ def gen(spec, outdir: Path):
         m("! ---- 悬垂串单元 ----")
         m("TYPE,3")
         m("SECNUM,2")
+        m("MAT,2                  ! 缺这一行时串沿用 MAT=1（导线材料），E/ρ/α 全错")
         for e in string:
             m(f"E,{e['n1']},{e['n2']}")
+        m("MAT,1")
         m("TYPE,1")
         m("SECNUM,1")
     if ice_mass:
@@ -407,7 +578,7 @@ def gen(spec, outdir: Path):
     m("ALLSEL")
     m()
     m("! ---- 核对量（进 .out，事后可查）----")
-    for par in ("GEO_NSEG", "GEO_NNOD", "NID_MID", "W_CABLE", "W_ICE", "W_TOTAL"):
+    for par in ("GEO_NSEG", "GEO_NNOD", "NID_MID", "W_CABLE", "W_ICE", "W_STRING", "W_TOTAL"):
         m(f"*STATUS,{par}")
     m("ELIST,1,10,1            ! 只打前 10 个单元，避免 .out 爆掉")
     m("FINISH")
@@ -454,13 +625,21 @@ def gen(spec, outdir: Path):
     # ---------------- 03_transient.mac ----------------
     if ana.get("type", "static") == "transient":
         un = ana.get("unload") or {}
+        check_unload(un, Ltot)
         dt = float(ana.get("dt", 1.0e-3))
+        if dt <= 0:
+            raise SystemExit(f"analysis.dt 必须为正，当前 {dt}")
         t_end = float(ana.get("t_end", 2.0))
+        if t_end <= dt:
+            raise SystemExit(f"analysis.t_end={t_end} 必须大于 dt={dt}")
         s_of = {n["id"]: n["s"] for n in nodes}
         base = len(elems) + 1   # 覆冰 MASS21 元素紧跟导线/串单元创建，按 ice_mass 顺序连续编号
 
         def pick(tgt, s_from, s_to):
             """把弧长带 [s_from, s_to] 落成连续单元编号区间；编号沿线路单调，故天然连续。"""
+            assert_target(tgt)
+            if s_from >= s_to:
+                raise SystemExit(f"卸载带 s_from={s_from:g} 必须小于 s_to={s_to:g}")
             if tgt == "ice":
                 if not ice_mass:
                     raise SystemExit("analysis.unload.target=ice 但 ice.enabled=false")
@@ -674,7 +853,8 @@ def gen(spec, outdir: Path):
         (outdir / name).write_text(text, encoding="utf-8")
 
     info = dict(nodes=len(nodes), chars=len(cable), strings=len(string),
-                lumps=len(ice_mass), mid=mid_id, L=Ltot, w=w_cable + w_ice)
+                lumps=len(ice_mass), mid=mid_id, L=Ltot,
+                w=w_cable + w_ice + w_string, w_string=w_string)
     return files, info
 
 
@@ -690,7 +870,7 @@ def main(argv=None):
     spec = load_spec(args.spec, ledger)
     assumed, unmarked = gate_provenance(ledger, args.strict)
     out = Path(args.outdir)
-    files, info = gen(spec, out)
+    files, info = gen(spec, out, ledger)
     files["provenance.json"] = json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
     (out / "provenance.json").write_text(files["provenance.json"], encoding="utf-8")
 

@@ -1,9 +1,9 @@
 ---
 name: ansys-apdl-modeling
-description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
+description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、crosscheck_l1l2.py（规范模型与宏对拍）、brief_lint.py。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真。
 license: MIT
 metadata:
-  version: 2.4.0
+  version: 2.5.0
   scope: cable-and-truss-structures
 ---
 
@@ -23,7 +23,8 @@ metadata:
 python3 scripts/derive_spec.py card.json -o run/case1                  # 0 有导线参数表时：卡片 → spec.json + 推导台账
 python3 scripts/model_check.py spec.json                              # 1 自检 → preflight_report.json，BLOCK 必须 0
 python3 scripts/gen_apdl.py spec.json -o run/case1 --strict --check    # 2 生成 + lint → 成套宏 + 证据台账
-python3 scripts/spec2model.py spec.json -o run/case1 --validate        # 3 规范模型 model.json（可选）
+python3 scripts/spec2model.py spec.json -o run/case1 --validate        # 3 规范模型 model.json
+python3 scripts/crosscheck_l1l2.py run/case1                            # 3b L1 vs 宏对拍（必须一致）
 python3 scripts/run_ansys.py run/case1/run.mac --dry-run               # 4 看命令 → NOT_EXECUTED
 python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真跑（自动找 MAPDL）
 ```
@@ -54,14 +55,17 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 **两层模型**：`spec.json`（参数化，人写）→ `spec2model.py` → `model.json`（显式节点/单元/约束/质量 + 逐条证据，
 `schemas/model_spec.schema.json` 可校验）。改几何改 L2，查"到底建了什么、依据什么"看 L1。
+**已知架构边界（如实写）**：`gen_apdl.py` 目前直接读 L2 生成宏，L1 是旁路产物，不是唯一数据源。
+两者是否同一套模型由 `crosscheck_l1l2.py` 逐节点/逐单元/逐质量/逐材料对拍（R25 回归守着），
+一致性由机器保证，但"改一处两边自动同步"还没做到。
 
 ## 六道门（每道不过不进下一道）
 
 | # | 门 | 机器可查的判据 | 不过查 |
 |---|---|---|---|
 | 1 | 取证 | `brief_lint` 通过；`UNKNOWN` 全转成问题；台账无 `UNMARKED` | `workflows/01_image_to_brief.md` |
-| 2 | 规格 | `model_check` BLOCK=0；`gen --strict` 通过 | `workflows/02_brief_to_spec.md` |
-| 3 | 生成 | `spec2model` schema 通过；lint 0 ERROR；人工抽看截面/约束/覆冰/卸载四段 | `workflows/03_generate_and_lint.md` |
+| 2 | 规格 | `model_check` BLOCK=0（含**拓扑连通性/单元数/中间支点连接/覆冰质量守恒**）；`gen --strict` 通过（缺关键参数会被拒，不再静默补默认值） | `workflows/02_brief_to_spec.md` |
+| 3 | 生成 | `spec2model` schema 通过（含 TCP-01…03 拓扑检查）；`crosscheck_l1l2` 一致；lint 0 ERROR；人工抽看截面/约束/覆冰/卸载四段 | `workflows/03_generate_and_lint.md` |
 | 4 | 静力 | `check_results.py` 无 BLOCK：首帧 ΣRF_Y 对 W_TOTAL−卸载冰重 <1%、垂度 <2%、job.out 无 ERROR | `workflows/04_static_gate.md` |
 | 5 | 动力 | `check_results.py` + `post_metrics.py`：帧数=NINT(t_end/dt)+1、时间等距、无 NaN、`T_d` 与首峰合理 | `workflows/05_dynamic_gate.md` |
 | 6 | 交付 | 指标带 RAW/CALC；已知问题与待验证单列；清单状态如实 | `workflows/06_diagnose_and_fix.md` |
@@ -70,7 +74,8 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 三道机器闸门不许用嘴替代：`preflight_report.json`（`PASS`/`WARN`/`BLOCK` + check id）、
 `accept.txt`（门 4/5 逐项判据）、`run_manifest.json`（`NOT_CONFIGURED`/`READY`/`RUNNING`/`COMPLETED`/`FAILED`/`TIMEOUT`/`CANCELLED`/`NOT_EXECUTED`）。
-**返回码 0 不等于 COMPLETED。** 契约见 `runtime/`。
+**返回码 0 不等于 COMPLETED**：2.5.0 起 `run_ansys.py` 还要求日志存在且非空、且本次确实新生成结果文件，
+否则记 `FAILED`；超时记 `TIMEOUT`。`COMPLETED` 只表示 SOLVER 级完成，**工程验收另算**（门 4/5）。契约见 `runtime/`。
 
 ## 遇到问题先查
 
@@ -78,6 +83,10 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 |---|---|
 | 报错 / 不收敛 / 近零主元 / 位移超限 / 结果全 0 | `references/error-database.md`（按日志指纹查，只用"允许的修法"） |
 | 垂度、张力对不上，卸载后不下沉 | `references/cable-structure.md` §7 |
+| 多跨模型"跑得动但中间支点不受力"/两个不连通的分量 | 门 2 拓扑三项；`gen_apdl.build_geometry` 每跨首单元必须接上一跨末端支点节点（2.5.0 修过该缺陷） |
+| `--strict` 通过了，但 E/面积/初张力其实是默认值 | 看 `evidence_ledger.csv` 里的 `ASSUMED` 行；2.5.0 起默认值必进台账且 strict 拒收 |
+| 支反力对账总差几 %，说不清是冰还是串 | `W_CABLE/W_ICE/W_STRING/W_TOTAL` 四个参数分开核对；串自重已含（`MP,DENS,2`+`ACEL`） |
+| `run_manifest.json` 说 COMPLETED 但目录里没新 CSV | 门 4 之前先看 `result_files` 与文件时间戳；旧 CSV 会被判"未更新" |
 | 图上读不准、该不该问用户 | `references/vision-extraction.md` §5、§8 |
 | 命令语法与默认值 | `references/manual-index.md`（PDF 页 = 印刷页 + 8） |
 
@@ -98,9 +107,9 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 
 | 目录 | 内容 |
 |---|---|
-| `scripts/` | 10 个 CLI：`derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `check_results` `post_metrics` `csv_selfcheck`，全 stdlib |
+| `scripts/` | 11 个 CLI：`derive_spec` `gen_apdl` `spec2model` `model_check` `brief_lint` `apdl_lint` `run_ansys` `check_results` `post_metrics` `csv_selfcheck` `crosscheck_l1l2`，全 stdlib |
 | `workflows/` | 六道门逐步操作 `01…06` |
-| `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、错指纹库、视觉抽取、图纸→规格、规格字段、验证清单、手册页码 |
+| `references/` | 单元与截面、单元事实核对、网格与边界、求解控制、后处理、索结构、错指纹库、视觉抽取、图纸→规格、规格字段、验证清单、手册页码、`reliability-review.md`（外部审查逐条结论与未修项） |
 | `schemas/` `runtime/` | 规范模型 JSON Schema；preflight 与 adapter 契约 |
 | `templates/` `assets/` `examples/` | 台账与清单模板；任务书、报告模板、四份示例规格（含多段卸载）、两张参数卡（含按真实图纸填的六盘水 N1–N4）；一份填好的任务书 |
 | `tests/` | `run_regression.py`（改脚本后必跑）、`acceptance_matrix.md` |

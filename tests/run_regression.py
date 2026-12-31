@@ -323,6 +323,172 @@ def main():
         and (ok_case / "accept.txt").is_file(),
         f"一致数据 {st_ok}（rc={r_ok.returncode}）、冰重只扣一半 {st_bad}（rc={r_bad.returncode}）")
 
+    # R19 拓扑连通性（v2.5.0 引入的真缺陷）：多跨必须连成 1 个连通分量，
+    # 中间支点各接左右两跨；并验证"漏一个支点后首单元"能被同一指标抓住。
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gen_apdl import build_geometry as _bg19
+    from gen_apdl import load_spec as _ls19
+
+    def comps_of(nodes, elems):
+        wire = [n["id"] for n in nodes if n["role"] == "wire"]
+        adj = {i: set() for i in wire}
+        for e in elems:
+            if e["role"] != "cable":
+                continue
+            adj[e["n1"]].add(e["n2"])
+            adj[e["n2"]].add(e["n1"])
+        seen, comps = set(), []
+        for i in wire:
+            if i in seen:
+                continue
+            st, c = [i], 0
+            seen.add(i)
+            while st:
+                u = st.pop()
+                c += 1
+                for v in adj[u]:
+                    if v not in seen:
+                        seen.add(v)
+                        st.append(v)
+            comps.append(c)
+        return wire, adj, comps
+
+    ok19, det19 = True, []
+    for nm in ("two_span_insulator_ice.json", "three_span_turn_ice.json", "multistage_release.json"):
+        sp = _ls19(ROOT / "assets" / "specs" / nm)
+        nd, el, sup, _tp = _bg19(sp)
+        wire, adj, comps = comps_of(nd, el)
+        cab = [e for e in el if e["role"] == "cable"]
+        inner = sup[1:-1]
+        good = (len(comps) == 1 and len(cab) == len(wire) - 1
+                and all(len(adj[k]) == 2 for k in inner))
+        det19.append(f"{nm.split('_')[0]}: comps={comps} elems={len(cab)}/{len(wire)-1}")
+        ok19 = ok19 and good
+    # 敏感性：人为删掉中间支点后首个单元，同一指标必须变成 2 个分量
+    sp = _ls19(ROOT / "assets" / "specs" / "two_span_insulator_ice.json")
+    nd, el, sup, _tp = _bg19(sp)
+    cut = [e for e in el if e["role"] == "cable" and e["n1"] == sup[1] or
+           e["role"] == "cable" and e["n2"] == sup[1]][:1]
+    broke = [e for e in el if e not in cut]
+    _, _, comps_bad = comps_of(nd, broke)
+    sens = len(comps_bad) == 2
+    rec("R19", "多跨拓扑连通性（含敏感性反例）", ok19 and sens,
+        "；".join(det19) + f"；删支点后首单元→comps={comps_bad}（敏感性={sens}）")
+
+    # R20 悬垂串材料号与质量账：MAT,2 必须紧贴串单元之前，串重必须进 W_TOTAL
+    out20 = work / "R20"
+    out20.mkdir(parents=True, exist_ok=True)
+    r = run([PY, str(ROOT / "scripts" / "gen_apdl.py"),
+             str(ROOT / "assets" / "specs" / "two_span_insulator_ice.json"),
+             "-o", str(out20), "--strict"])
+    ok20, det20 = False, f"gen rc={r.returncode}"
+    if r.returncode == 0:
+        mdl = (out20 / "01_model.mac").read_text(encoding="utf-8").splitlines()
+        i_str = next((i for i, l in enumerate(mdl) if l.startswith("E,") and
+                      "悬垂串单元" in "\n".join(mdl[max(0, i - 6):i])), None)
+        i_mat2 = next((i for i, l in enumerate(mdl) if l.startswith("MAT,2")), None)
+        i_mat1 = next((i for i, l in enumerate(mdl) if l.startswith("MAT,1")), None)
+        ok_mat = (i_mat2 is not None and i_str is not None and i_mat2 < i_str
+                  and i_mat1 is not None and i_mat1 > i_str)
+        par = {k.strip(): v for k, v in
+               (l.split("=", 1) for l in
+                (out20 / "params.mac").read_text(encoding="utf-8").splitlines()
+                if "=" in l and not l.strip().startswith("!"))}
+        num = lambda k: float(par[k].split("!")[0])
+        wc, wi, ws, wt = num("W_CABLE"), num("W_ICE"), num("W_STRING"), num("W_TOTAL")
+        ok_w = ws > 0 and abs(wc + wi + ws - wt) < 1e-6 * wt
+        # 覆冰质量单元实常数之和必须等于 W_ICE/g
+        masses = [float(l.split(",")[2]) for l in mdl if l.startswith("R,")]
+        ok_ice = abs(sum(masses) * 9.80665 - wi) < 1e-4 * wi
+        ok20 = ok_mat and ok_w and ok_ice
+        det20 = (f"MAT,2 在串单元前={ok_mat}；W_STRING={ws:.1f} N、"
+                 f"W 合计自洽={ok_w}；Σm_ice={sum(masses):.1f} kg 对 W_ICE={wi:.1f} N={ok_ice}")
+    rec("R20", "悬垂串材料号 + 质量账（含串重）", ok20, det20)
+
+    # R21 默认值必须进台账、--strict 必须拒：缺材料/初张力的最小规格不许出模型
+    min_spec = work / "min.json"
+    min_spec.write_text(json.dumps({"name": "minimal",
+                                    "geometry": {"spans": [{"value": 200.0, "state": "GIVEN", "source": "测试"}]}},
+                                   ensure_ascii=False), encoding="utf-8")
+    r_strict = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(min_spec),
+                    "-o", str(work / "min_strict"), "--strict"])
+    ok_guard = r_strict.returncode != 0 and "ASSUMED" in (r_strict.stdout + r_strict.stderr)
+    r_lax = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(min_spec), "-o", str(work / "min_lax")])
+    led = (work / "min_lax" / "evidence_ledger.csv").read_text(encoding="utf-8")
+    n_assumed = led.count(",ASSUMED,")
+    rec("R21", "默认值入台账 / --strict 拒绝缺参数", ok_guard and r_lax.returncode == 0 and n_assumed >= 5,
+        f"--strict 拒绝={ok_guard}；非 strict 台账 ASSUMED 行={n_assumed}（旧版为 0）")
+
+    # R22 输入白名单：模型名注入、卸载目标拼错、未识别字段，三者都必须拒绝
+    base22 = json.loads((ROOT / "assets" / "specs" / "two_span_insulator_ice.json").read_text(encoding="utf-8"))
+    def bad22(tag, mut):
+        d = json.loads(json.dumps(base22))
+        mut(d)
+        fp = work / f"bad22_{tag}.json"
+        fp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        rr = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(fp), "-o", str(work / f"bad22_{tag}")])
+        return rr.returncode != 0
+    ok_a = bad22("name", lambda d: d.__setitem__("name", "bad\n/EXIT,NOSAVE"))
+    ok_b = bad22("target", lambda d: d["analysis"]["unload"].__setitem__("target", "typo"))
+    ok_c = bad22("key", lambda d: d["analysis"]["unload"].__setitem__("x_begin", 1.0))
+    mac_ok = not any((work / "bad22_name" / "01_model.mac").is_file() for _ in [0])
+    rec("R22", "输入白名单（名称注入/目标拼错/未知字段）", ok_a and ok_b and ok_c and mac_ok,
+        f"名称注入被拒={ok_a}；target 拼错被拒={ok_b}；未知字段被拒={ok_c}；未落盘宏={mac_ok}")
+
+    # R23 执行状态真实性：exit 0 但没有日志/结果，不许标 COMPLETED
+    fake = work / "fake_solver"
+    fake.mkdir(parents=True, exist_ok=True)
+    sh = fake / "ansys999"
+    sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    sh.chmod(0o755)
+    fd = work / "fake_run"
+    fd.mkdir(parents=True, exist_ok=True)
+    (fd / "run.mac").write_text("! nothing\n", encoding="utf-8")
+    r23 = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(fd / "run.mac"), "--exe", str(sh)])
+    st23 = json.loads((fd / "run_manifest.json").read_text(encoding="utf-8"))["status"]
+    # 正例：写日志 + 新结果文件，应判 COMPLETED
+    good_sh = fake / "ansys998"
+    good_sh.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in *.mac) : ;; esac; done\n'
+                       'echo "*** ANSYS LOG ***" > run.out\nhead -1 run.mac > out_time.csv\n'
+                       'exit 0\n', encoding="utf-8")
+    good_sh.chmod(0o755)
+    gd = work / "good_run"
+    gd.mkdir(parents=True, exist_ok=True)
+    (gd / "run.mac").write_text("TIME_s,UY\n", encoding="utf-8")
+    r23g = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(gd / "run.mac"), "--exe", str(good_sh)])
+    st23g = json.loads((gd / "run_manifest.json").read_text(encoding="utf-8"))["status"]
+    rec("R23", "执行状态真实性（假求解器不许 COMPLETED）",
+        st23 == "FAILED" and r23.returncode == 1 and st23g == "COMPLETED" and r23g.returncode == 0,
+        f"无日志无结果→{st23}(rc={r23.returncode})；有日志有新结果→{st23g}(rc={r23g.returncode})")
+
+    # R24 CSV 自检：空数据/Inf 必须报错
+    e24 = work / "empty.csv"
+    e24.write_text("TIME_s,UY_M\n", encoding="utf-8")
+    r24a = run([PY, str(ROOT / "scripts" / "csv_selfcheck.py"), str(e24), "--time", "TIME_s"])
+    i24 = work / "inf.csv"
+    i24.write_text("TIME_s,UY_M\n0,1.0\n0.001,inf\n", encoding="utf-8")
+    r24b = run([PY, str(ROOT / "scripts" / "csv_selfcheck.py"), str(i24), "--time", "TIME_s",
+                "--field", "UY_M"])
+    rec("R24", "CSV 自检（空数据/Inf）", r24a.returncode != 0 and r24b.returncode != 0,
+        f"空数据 rc={r24a.returncode}；Inf rc={r24b.returncode}")
+
+    # R25 L1（model.json）与 L3（宏）必须同一套模型：正常一致，改一个节点坐标必须被抓
+    out25 = work / "R25"
+    out25.mkdir(parents=True, exist_ok=True)
+    spec25 = ROOT / "assets" / "specs" / "two_span_insulator_ice.json"
+    a = run([PY, str(ROOT / "scripts" / "spec2model.py"), str(spec25), "-o", str(out25)])
+    b = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(spec25), "-o", str(out25), "--strict"])
+    c = run([PY, str(ROOT / "scripts" / "crosscheck_l1l2.py"), str(out25)])
+    # 负例：把 L1 里某节点抬高 1 mm，对拍必须失败
+    mj = json.loads((out25 / "model.json").read_text(encoding="utf-8"))
+    mj["nodes"][10]["xyz"][1] += 0.001
+    (out25 / "model.json").write_text(json.dumps(mj, ensure_ascii=False), encoding="utf-8")
+    c_bad = run([PY, str(ROOT / "scripts" / "crosscheck_l1l2.py"), str(out25)])
+    rec("R25", "L1/L3 一致性对拍（含负例）",
+        a.returncode == 0 and b.returncode == 0 and c.returncode == 0 and c_bad.returncode == 1,
+        f"一致时 rc={c.returncode}；改 1 mm 后 rc={c_bad.returncode}"
+        + ("" if c_bad.returncode == 1 else "（对拍不敏感，等于没查）"))
+
     rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
     rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)

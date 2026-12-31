@@ -170,6 +170,8 @@ def main(argv=None):
     ap.add_argument("--job", default=None, help="jobname，默认取宏文件名")
     ap.add_argument("-np", "--np", type=int, default=4, help="并行核数")
     ap.add_argument("-m", "--mem", type=int, default=4096, help="内存上限 MB")
+    ap.add_argument("--timeout", type=int, default=3600,
+                    help="求解超时秒数，超时杀进程并记 TIMEOUT（默认 3600）")
     ap.add_argument("--dry-run", action="store_true", help="只打印命令，不执行")
     args = ap.parse_args(argv)
 
@@ -225,22 +227,65 @@ def main(argv=None):
         return 1
 
     t0 = datetime.datetime.now()
-    proc = subprocess.run(cmd, cwd=str(workdir))
-    print(f"\n返回码: {proc.returncode}")
+    # 运行前的既存产物快照：用于识别"旧结果冒充本次结果"
+    before = {p_.name: p_.stat().st_mtime for p_ in workdir.iterdir() if p_.is_file()}
+    try:
+        proc = subprocess.run(cmd, cwd=str(workdir), timeout=args.timeout)
+        rc = proc.returncode
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        rc, timed_out = None, True
+        print(f"\nTIMEOUT: 超过 {args.timeout} s，已终止（结果不可用）")
+    print(f"\n返回码: {rc}")
     errs, warns, hits = scan_log(log)
 
-    if proc.returncode != 0 or errs:
-        write_manifest(workdir, mac, "FAILED", proc.returncode, log,
-                       [f"ERROR 行 {errs} 条"] + [f"{k}: {len(v)} 处" for k, v in hits.items()],
-                       t0, exe, token, cmd)
+    core = [f"ERROR 行 {errs} 条"] + [f"{k}: {len(v)} 处" for k, v in hits.items()]
+
+    if timed_out:
+        write_manifest(workdir, mac, "TIMEOUT", None, log, core, t0, exe, token, cmd)
+        print("\n结论: 超时。增大 --timeout 或减小网格/时长后重跑，不要手改 manifest。")
+        return 1
+    if rc != 0 or errs:
+        write_manifest(workdir, mac, "FAILED", rc, log, core, t0, exe, token, cmd)
         print("\n结论: 本次求解不能直接使用。先按 references/solution-control.md 排查，"
               "不要因为返回码 0 就认为成功。")
         return 1
-    write_manifest(workdir, mac, "COMPLETED", proc.returncode, log,
-                   ["日志无 ERROR；尚需支反力对账与初始条件继承核对，未做工程验证"
-                    ] + [f"{k}: {len(v)} 处" for k, v in hits.items()], t0, exe, token, cmd)
-    print("\n结论: 日志无 ERROR。下一步核对支反力/自重对账与初始条件继承，"
-          "再进入后处理。")
+
+    # 返回码 0 + 日志无 ERROR 仍不等于"算出了东西"：假求解器/许可失败/静默退出都会这样。
+    # 必须看到日志存在且非空，以及至少一个本次新生成的结果文件（.rst/.db/.csv）。
+    problems = []
+    if not log.is_file() or log.stat().st_size == 0:
+        problems.append(f"日志 {log.name} 不存在或为空（求解器可能没真正启动）")
+    fresh = []
+    for p_ in workdir.iterdir():
+        if not p_.is_file() or p_.suffix.lower() not in (".rst", ".db", ".csv", ".out"):
+            continue
+        if p_.name == log.name:
+            continue
+        old_mt = before.get(p_.name)
+        if old_mt is None or p_.stat().st_mtime > old_mt + 1e-6:
+            fresh.append(p_.name)
+    if not fresh:
+        problems.append("没有任何新生成的结果文件（.rst/.db/out_*.csv 全是旧的或不存在）")
+    stale = [n for n, mt in before.items()
+             if n.startswith("out_") and n.endswith(".csv") and n not in fresh]
+    if stale:
+        problems.append(f"这些 CSV 本次没有更新，可能是上一轮的残留：{stale}")
+
+    if problems:
+        write_manifest(workdir, mac, "FAILED", rc, log, core + problems, t0, exe, token, cmd)
+        print("\n结论: 进程正常退出，但没有可信的求解产物：")
+        for x in problems:
+            print(f"  - {x}")
+        print("  判定为 FAILED。先确认 MAPDL 真的启动（看日志头）与 SAVE 语句是否执行。")
+        return 1
+
+    write_manifest(workdir, mac, "COMPLETED", rc, log,
+                   ["日志无 ERROR、且本次确实生成了新产物；"
+                    "但这只是 SOLVER 级完成，工程验收（质量/支反力/首帧）尚未做"
+                    ] + core, t0, exe, token, cmd)
+    print("\n结论: 求解器正常完成（COMPLETED = SOLVER 级，不等于工程验证通过）。")
+    print("  下一步必须跑：python3 check_results.py <目录> 做质量/支反力/首帧对账。")
     return 0
 
 
