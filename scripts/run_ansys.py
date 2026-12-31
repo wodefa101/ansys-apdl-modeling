@@ -236,6 +236,17 @@ def main(argv=None):
     except subprocess.TimeoutExpired:
         rc, timed_out = None, True
         print(f"\nTIMEOUT: 超过 {args.timeout} s，已终止（结果不可用）")
+    except OSError as e:
+        # Windows 上给错 exe（非可执行文件、位数不符、路径不存在）会抛 OSError(193/2/5)，
+        # 以前没接住 → Python 栈 + 一份清单都不写，看起来像"跑过了"。必须落 FAILED。
+        core = [f"启动失败：{type(e).__name__}",
+                f"WinError/errno={getattr(e, 'winerror', None) or e.errno}",
+                f"exe={exe}",
+                "常见原因：路径不是可执行文件、位数/权限不符、或 exe 指向了 .bat/.lnk"]
+        write_manifest(workdir, mac, "FAILED", None, log, core, t0, exe, token, cmd)
+        print(f"\n启动失败（不是求解失败）：{e}")
+        print("已写 run_manifest.json 状态 FAILED；检查 --exe 指向的确实是 ANSYS 可执行文件。")
+        return 1
     print(f"\n返回码: {rc}")
     errs, warns, hits = scan_log(log)
 

@@ -42,6 +42,34 @@ class Buf:
         return "\n".join(self.lines).rstrip() + "\n"
 
 
+ASCII_OUT = False
+
+
+def check_ascii_dir(outdir: Path, allow: bool = False):
+    if any(ord(c) > 127 for c in str(outdir)) and not allow:
+        raise SystemExit(
+            "输出目录含非 ASCII 字符，ANSYS 会静默失败：\n  " + str(outdir) +
+            "\n请改用纯 ASCII 目录；只留档不求解时加 --allow-non-ascii。")
+
+
+def asciify(text: str):
+    out, dropped = [], 0
+    for ln in text.splitlines():
+        if any(ord(c) > 127 for c in ln):
+            if ln.lstrip().startswith("!"):
+                dropped += 1
+                continue
+            if "!" in ln:
+                head = ln.split("!", 1)[0].rstrip()
+                if head:
+                    out.append(head)
+                dropped += 1
+                continue
+            raise SystemExit(f"--ascii 无法自动处理含中文的数据行：{ln}")
+        out.append(ln)
+    return "\n".join(out).rstrip() + "\n", dropped
+
+
 def num(x):
     return f"{float(x):.6g}"
 
@@ -211,6 +239,13 @@ def gen(st, outdir: Path):
     managed = {"params.mac", "01_model.mac", "02_static.mac", "04_post.mac", "run.mac"}
     for n_ in sorted(n for n in managed - set(files) if (outdir / n).is_file()):
         (outdir / n_).unlink()
+    if ASCII_OUT:
+        n = 0
+        for name in list(files):
+            if name.endswith(".mac"):
+                files[name], k = asciify(files[name])
+                n += k
+        print(f"  --ascii：丢弃中文注释 {n} 行")
     for name, text in files.items():
         (outdir / name).write_text(text, encoding="utf-8")
     return files, {"nodes": len(st["nodes"]), "members": len(st["members"]),
@@ -222,10 +257,16 @@ def main(argv=None):
     ap.add_argument("structure")
     ap.add_argument("-o", "--outdir", required=True)
     ap.add_argument("--check", action="store_true", help="生成后跑 apdl_lint")
+    ap.add_argument("--ascii", action="store_true", help="宏里只留 ASCII（丢弃中文注释）")
+    ap.add_argument("--allow-non-ascii", action="store_true", help="允许非 ASCII 输出目录")
     args = ap.parse_args(argv)
 
     st = load_structure(args.structure)
     out = Path(args.outdir)
+    check_ascii_dir(out, args.allow_non_ascii)
+    if args.ascii:
+        global ASCII_OUT
+        ASCII_OUT = True
     files, info = gen(st, out)
     print(f"== {st['name']} ==")
     print(f"  文件：{', '.join(sorted(files))}")

@@ -132,7 +132,11 @@ def _dflt(node, ledger, key, value, note, prefix="", block=True):
 
 
 def load_spec(path, ledger=None):
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"规格不是合法 JSON：{path} 第 {e.lineno} 行第 {e.colno} 列 —— {e.msg}\n"
+                         f"常见原因：记事本另存时带了 BOM（已兼容）、少逗号、用了中文引号。")
     ledger = ledger if ledger is not None else []
     spec = flatten(raw, ledger)
     geo = spec.setdefault("geometry", {})
@@ -262,6 +266,43 @@ def check_unload(un, Ltot):
     if not (0.0 <= s0 < s1 <= Ltot + 1e-6):
         raise SystemExit(f"卸载区间必须满足 0 ≤ s_from < s_to ≤ 总长 {Ltot:g} m，"
                          f"当前 [{s0:g}, {s1:g}]")
+
+
+ASCII_OUT = False
+
+
+def check_ascii_dir(outdir: Path, allow: bool = False):
+    """生成目录必须是纯 ASCII：ANSYS 在中文路径下会静默失败（不报错、不写结果）。
+    以前只在 run_ansys 求解前才拒，一路做到"准备算"才返工；这里提前到生成阶段。"""
+    bad = [str(outdir)] if any(ord(c) > 127 for c in str(outdir)) else []
+    if bad and not allow:
+        raise SystemExit(
+            "输出目录含非 ASCII 字符，ANSYS 会静默失败：\n  " + "\n  ".join(bad) +
+            "\n请改用纯 ASCII 目录（如 D:/ANSYS_Work/run/case1）；"
+            "确认只是留档、不打算在本机求解时加 --allow-non-ascii。")
+
+
+def asciify(text: str):
+    """把宏里的中文注释去掉，只留纯 ASCII（旧版 ANSYS 对编码敏感时用）。
+
+    只动注释：整行注释直接丢；行尾 `! ...` 注释截断。数据行一个字不动。
+    """
+    out, dropped = [], 0
+    for ln in text.splitlines():
+        if any(ord(c) > 127 for c in ln):
+            if ln.lstrip().startswith("!"):
+                dropped += 1
+                continue
+            if "!" in ln:
+                head = ln.split("!", 1)[0].rstrip()
+                if head:
+                    out.append(head)
+                dropped += 1
+                continue
+            # 数据行里带中文：转成 %xx 也没用，直接报出来让人处理
+            raise SystemExit(f"--ascii 无法自动处理含中文的数据行：{ln}")
+        out.append(ln)
+    return "\n".join(out).rstrip() + "\n", dropped
 
 
 def cmt(text):
@@ -876,6 +917,13 @@ def gen(spec, outdir: Path, ledger=None):
         (outdir / n).unlink()
     if stale:
         print(f"  已删除本次不生成的旧宏：{', '.join(stale)}")
+    if ASCII_OUT:
+        n_drop = 0
+        for name in list(files):
+            if name.endswith(".mac"):
+                files[name], k = asciify(files[name])
+                n_drop += k
+        print(f"  --ascii：丢弃中文注释 {n_drop} 行（数据行未改）")
     for name, text in files.items():
         (outdir / name).write_text(text, encoding="utf-8")
 
@@ -891,12 +939,26 @@ def main(argv=None):
     ap.add_argument("-o", "--outdir", required=True)
     ap.add_argument("--check", action="store_true", help="生成后自动跑 apdl_lint")
     ap.add_argument("--strict", action="store_true", help="出处不全（UNMARKED/未确认 ASSUMED）即拒绝生成")
+    ap.add_argument("--ascii", action="store_true",
+                    help="宏里只留 ASCII：丢弃中文注释（数据不动），消除 lint 的编码 WARN")
+    ap.add_argument("--allow-non-ascii", action="store_true",
+                    help="允许非 ASCII 输出目录（仅留档、不打算本机求解时用）")
     args = ap.parse_args(argv)
 
+    global ASCII_OUT
+    ASCII_OUT = bool(args.ascii)
+    out = Path(args.outdir)
+    check_ascii_dir(out, args.allow_non_ascii)
     ledger = []
     spec = load_spec(args.spec, ledger)
     assumed, unmarked = gate_provenance(ledger, args.strict)
-    out = Path(args.outdir)
+    if spec.get("blocked"):
+        print("规格里带着 derive_spec 判定的输入矛盾（blocked 字段）：")
+        for b in spec["blocked"]:
+            print(f"  × {b}")
+        if args.strict:
+            raise SystemExit("--strict 拒绝生成：先解决上面的输入矛盾（回图纸核对或修正参数卡），"
+                             "或在不加 --strict 的情况下生成并自担风险。")
     files, info = gen(spec, out, ledger)
     files["provenance.json"] = json.dumps(ledger, ensure_ascii=False, indent=2) + "\n"
     (out / "provenance.json").write_text(files["provenance.json"], encoding="utf-8")

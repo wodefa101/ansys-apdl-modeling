@@ -64,3 +64,27 @@ python3 scripts/run_ansys.py <任何 run.mac> --exe /tmp/ansys999      # 必须 
 # 4 全量回归
 python3 tests/run_regression.py                                      # 基线 FAIL 0 / PASS 21 / SKIP 3
 ```
+
+---
+
+## 第二轮外部审查（2026-12-31，2.6.1）逐条处置
+
+审查方式：审查者在真机跑脚本、读源码，不采信 README 自述。以下每条都给了"是否成立 / 怎么改 / 谁守着"。
+
+| # | 审查结论 | 成立？ | 处置 | 回归 |
+|---|---|---|---|---|
+| 1 | 至今无一次真 MAPDL 端到端验证，最易错处（SECTYPE/SECDATA、KEYOPT、EKILL 质量）只有抄手册的依据 | **成立** | 本机无 ANSYS，无法补；`references/general-structures.md` 新增"真 MAPDL 冒烟"节，给三个算例的期望值与判据 | R09 仍 SKIP（如实） |
+| 2 | Windows 上回归直接崩：R23 用 `#!/bin/sh`，`run_ansys` 不接 `OSError` → 无清单退出 | **成立** | 捕 `OSError` 记 `FAILED` 并写清单；R23 非 POSIX 显式 SKIP；新增 R30 用垃圾二进制复现同一分支 | R30、R23 |
+| 3 | 输入矛盾不阻断：反算呼高差 8.60%/6.47% 只是 `[INFO]`，rc=0 照常出 spec | **成立** | `>5%` 提为 `BLOCK`，写 `spec.json.blocked`、rc=2；`model_check` 变门 2 BLOCK；`gen --strict` 拒生成 | R33 |
+| 4 | `--validate` 无 `jsonschema` 时静默跳过，门 3 却写"schema 通过" | **成立** | 退回内置 `mini_validate` 并明示"未用 jsonschema"、写 `_validated_by`；负例被抓 | R34 |
+| 5 | UTF-8 BOM 直接 traceback | **成立** | 全部读取改 `utf-8-sig`；坏 JSON 给行号列号 | R31 |
+| 6 | `.mac` 中文注释不可控，lint 只 WARN，无 `--ascii` 开关 | **成立** | 加 `--ascii`（丢注释、保数据），实测 6 个宏非 ASCII 行 0、lint 0 ERROR 0 WARN | 手工核（`/tmp/ascii1`） |
+| 7 | ASCII 路径门禁滞后到求解前 | **成立** | `gen_apdl`/`gen_frame`/`derive_spec` 生成阶段即拒，`--allow-non-ascii` 显式放行 | R32 |
+| 8 | 架构双源（`gen_apdl` 读 spec、`model.json` 旁路） | **成立，未改** | 工作量大且会动数据流，仍靠 `crosscheck_l1l2` 对拍 | R25 |
+| 9 | `apdl_lint` 只是文本规则、`brief_lint` 全文计数 | 成立，设计如此 | 未改；物理判据靠门 4/5 | — |
+| 10 | 通用链证据链更弱（仅静力、荷载 3 类、无五态台账） | **成立** | 未改（属能力范围而非缺陷），已在 `general-structures.md`"边界"逐条写明 | — |
+| 11 | 无 CI / 无自更新 | 成立 | 未改；回归脚本可挂 CI，仓库无 workflow | — |
+| 12 | 文档全是 `python3`，本机只有 `python` | 成立 | README/SKILL.md 补"Windows 用 `python`/`py -3`" | — |
+
+审查确认做得对的地方（确定性输出、18 条复核与"仍未修"单列、`--strict` 与假求解器判定、异常输入友好、
+解析解可复现、防注入）本轮未回退，`FAIL 0 / PASS 30 / SKIP 1` 可复算。

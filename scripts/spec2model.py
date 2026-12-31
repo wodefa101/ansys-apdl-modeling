@@ -25,6 +25,49 @@ def ev(source, region=None, status="DERIVED", confidence="high", rationale=None)
             "confidence": confidence, "rationale": rationale}
 
 
+def mini_validate(model, schema):
+    """不依赖 jsonschema 的最小校验：必填键、基本类型、枚举、节点 id 引用存在性。
+
+    只覆盖本仓库 schema 实际用到的关键字，不是通用校验器；它挡不住全部 schema 违规，
+    但能挡住"少字段/少节点"这类最常见的坏模型，且明确标注未用 jsonschema。
+    """
+    problems = []
+
+    def walk(node, sch, path):
+        if not isinstance(sch, dict):
+            return
+        if "type" in sch:
+            py = {"object": dict, "array": list, "string": str, "number": (int, float),
+                  "integer": int, "boolean": bool, "null": type(None)}
+            types = sch["type"] if isinstance(sch["type"], list) else [sch["type"]]
+            wants = tuple(py[t] for t in types if t in py)
+            if wants and not isinstance(node, wants):
+                problems.append(f"{path}: 期望 {'/'.join(types)}，实际 {type(node).__name__}")
+                return
+        if "enum" in sch and node not in sch["enum"]:
+            problems.append(f"{path}: 取值 {node!r} 不在 {sch['enum']}")
+        if isinstance(node, dict):
+            for k in sch.get("required", []):
+                if k not in node:
+                    problems.append(f"{path}: 缺必填键 {k}")
+            for k, sub in (sch.get("properties") or {}).items():
+                if k in node:
+                    walk(node[k], sub, f"{path}.{k}")
+        if isinstance(node, list) and "items" in sch:
+            for i, v in enumerate(node):
+                walk(v, sch["items"], f"{path}[{i}]")
+
+    walk(model, schema, "$")
+    ids = {n.get("id") for n in model.get("nodes", []) if isinstance(n, dict)}
+    for i, e in enumerate(model.get("members", [])):
+        if not isinstance(e, dict):
+            continue
+        for key in ("n1", "n2"):
+            if key in e and e[key] not in ids:
+                problems.append(f"$.members[{i}].{key}={e[key]} 在 nodes 里不存在")
+    return problems
+
+
 def build(spec, src_name):
     nodes, elems, sup_ids, top_ids = build_geometry(spec)
     geo = spec["geometry"]
@@ -165,15 +208,29 @@ def main(argv=None):
           f"约束 {len(model['supports'])}、集中质量 {len(model['mass'])} → {out/'model.json'}")
 
     if args.validate:
+        schema = json.loads((Path(__file__).resolve().parent.parent /
+                             "schemas" / "model_spec.schema.json").read_text(encoding="utf-8-sig"))
         try:
             import jsonschema
         except ImportError:
-            print("未装 jsonschema，跳过 schema 校验（pip install jsonschema 后可开 --validate）")
+            # 没有 jsonschema 时以前只打一行提示就 rc=0，门 3 却写着"schema 通过"——等于谎报。
+            # 现在退回内置最小校验（必填键 + 类型 + 节点引用），并明确写出"未用 jsonschema"。
+            problems = mini_validate(model, schema)
+            if problems:
+                print("内置 schema 校验未通过（未装 jsonschema，用的是最小校验）：")
+                for q in problems[:20]:
+                    print(f"  × {q}")
+                return 1
+            model["_validated_by"] = "mini_validate（未装 jsonschema：只查必填键/类型/引用）"
+            (out / "model.json").write_text(json.dumps(model, ensure_ascii=False, indent=1) + "\n",
+                                           encoding="utf-8")
+            print("内置 schema 校验通过（**未**用 jsonschema；要正式校验请 pip install jsonschema）")
             return 0
-        schema = json.loads((Path(__file__).resolve().parent.parent /
-                             "schemas" / "model_spec.schema.json").read_text(encoding="utf-8"))
         jsonschema.validate(model, schema)
-        print("schema 校验通过")
+        model["_validated_by"] = "jsonschema"
+        (out / "model.json").write_text(json.dumps(model, ensure_ascii=False, indent=1) + "\n",
+                                       encoding="utf-8")
+        print("schema 校验通过（jsonschema）")
     return 0
 
 

@@ -94,6 +94,26 @@ BEAM188 是 Timoshenko 梁。`L/h > 10` 时两者差 <1%；深梁以 ANSYS 结�
 读图这一步的硬要求跟索体系一样：**图上没有的数不许补**。`structure.json` 里现在还没有五态台账
 （这是与 `gen_apdl` 的差距，见下"边界"），所以读图结论请在任务书里逐条写清来源。
 
+## 真 MAPDL 冒烟（必须在装了 ANSYS 的机器上做一遍）
+
+本仓库的所有判据只到"代码可用 + 机器判据通过"。`SECTYPE/SECDATA` 顺序、`BEAM188/LINK180` 的默认行为、
+质量与反力自洽，这些**抄手册不等于跑通过**。装好 ANSYS 后按下面三条跑，数值对得上才算这一层补上了：
+
+```bat
+python scripts\gen_frame.py assets\structures\beam_simple.json -o D:\ANSYS_Work\run\b1 --check
+python scripts\run_ansys.py D:\ANSYS_Work\run\b1\run.mac -np 4
+```
+
+| 算例 | 该看到什么 | 判据 |
+|---|---|---|
+| 简支梁（6 m，0.2×0.4，q=10 kN/m） | 跨中 UY ≈ **−0.753 mm**，两端 FY ≈ **+30 kN / +30 kN**，`ERR_W` < 1% | 与 `frame_solve` 差 <3% |
+| 竖向悬臂柱（3 m，D120×t10，柱顶 5 kN） | 柱顶 UX ≈ **+40.66 mm** | 与 `PL³/(3EI)` 差 <3% |
+| 三角桁架（跨 4 m、高 3 m、A=1e-3 m²、顶点 20 kN） | 顶点 UY ≈ **−0.290 mm**，两支座 FY ≈ **+10 kN / +10 kN** | 与单位荷载法差 <5% |
+
+注意两处口径差，别当成 bug：① BEAM188 是 Timoshenko 梁，`frame_solve` 是 Euler-Bernoulli，
+`L/h < 10` 时 ANSYS 会更柔一些；② 梁算例 `gravity=false`，若打开自重，反力里会多出 `ρAL·g`。
+跑完把 `run_manifest.json`（应 `COMPLETED`）、`out_nodes.csv`、`job.out` 一起留档——这才叫"实际求解验证通过"。
+
 ## 边界（写清，不当成已完成）
 
 1. **只做静力**：`analysis.type` 目前只实现 `static`；模态/屈曲/时程未接入。

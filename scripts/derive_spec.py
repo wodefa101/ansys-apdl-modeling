@@ -212,12 +212,23 @@ def run(card):
     chk = card.get("drawing_checks", {}) or {}
     recon = []
 
-    def add_recon(name, got, exp, tol_pct, unit="m", note=""):
+    def add_recon(name, got, exp, tol_pct, unit="m", note="", block_pct=None):
+        """三级判定：PASS（容差内）/ WARN（超容差，需人判）/ BLOCK（超硬阈值，必须回图纸重读）。
+
+        以前的毛病是"对不上只是日志里一行小字"，spec 照出、后续照算；BLOCK 会把
+        `spec["blocked"]` 写进去，model_check 与 gen_apdl --strict 都会据此拒绝。
+        """
         exp = float(raw(exp))
         dev = (got - exp) / exp * 100.0
-        lvl = "PASS" if abs(dev) <= tol_pct else "WARN"
+        if block_pct is not None and abs(dev) > block_pct:
+            lvl = "BLOCK"
+        elif abs(dev) <= tol_pct:
+            lvl = "PASS"
+        else:
+            lvl = "WARN"
         recon.append(dict(name=name, got=got, expected=exp, dev_pct=dev,
-                          tol_pct=tol_pct, level=lvl, unit=unit, note=note))
+                          tol_pct=tol_pct, block_pct=block_pct, level=lvl,
+                          unit=unit, note=note))
         return dev
 
     if "representative_span_m" in chk:
@@ -250,9 +261,23 @@ def run(card):
             d_lv_dh = (H / wv_gov) * (1.0 / spans[k - 1] + 1.0 / spans[k])
             ch_now = float(raw(towers[k]["call_height_m"]))
             ch_est = ch_now + d_lv / d_lv_dh
+            dev_ch = (ch_est - ch_now) / ch_now * 100.0
+            # 反算呼高对本工况的 H/w 敏感（换工况会移 2~4 m），所以阈值放宽：>5% 才算读数错，
+            # 5% 以内的差异仍按 INFO 记录，不阻断。
+            # 反算呼高与图面差 >5%：不是"日志里一行小字"，是图纸读数可能有错，必须 BLOCK。
+            # 唯一解封方式：在卡片里写 call_height_resolved（一句话说明"核过塔型图、以哪个为准、
+            # 偏差因何而来"），而不是把 call_height_confirmed 置 true 就放行——那个旗子只是
+            # "我用了这个值"，不是"我查过它为什么对不上"。
+            resolved = towers[k].get("call_height_resolved")
+            if abs(dev_ch) > 5.0 and not (isinstance(resolved, str) and resolved.strip()):
+                lvl_ch = "BLOCK"
+            elif abs(dev_ch) > 3.0:
+                lvl_ch = "WARN"
+            else:
+                lvl_ch = "INFO"
             recon.append(dict(name=f"反算呼高 {towers[k].get('id', k+1)}", got=ch_est,
-                              expected=ch_now, dev_pct=(ch_est - ch_now) / ch_now * 100.0,
-                              tol_pct=0.0, level="INFO", unit="m",
+                              expected=ch_now, dev_pct=dev_ch,
+                              tol_pct=3.0, block_pct=5.0, level=lvl_ch, unit="m",
                               note="诊断用：由垂直档距反推的呼高；该值与所用工况的 H/w 有关，换工况会移 2~4 m，只用来发现读数错，不要据它改模型"))
 
     f100 = chk.get("f100")
@@ -443,18 +468,34 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="由导线参数卡与杆塔串推出 spec.json")
     ap.add_argument("card")
     ap.add_argument("-o", "--outdir", required=True)
+    ap.add_argument("--allow-non-ascii", action="store_true")
     ap.add_argument("--with-creep", type=float, default=None,
                     help="按架线表口径把初伸长折算成额外降温 K 写进 spec（默认不写）")
     args = ap.parse_args(argv)
 
-    card = json.loads(Path(args.card).read_text(encoding="utf-8"))
+    try:
+        card = json.loads(Path(args.card).read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"参数卡不是合法 JSON：{args.card} 第 {e.lineno} 行第 {e.colno} 列 —— {e.msg}\n"
+                         f"常见原因：记事本另存时带了 BOM（已兼容）、少逗号、用了中文引号。")
     if args.with_creep is not None:
         card["creep_dT"] = args.with_creep
     res = run(card)
 
     out = Path(args.outdir)
+    if any(ord(c) > 127 for c in str(out)) and not getattr(args, "allow_non_ascii", False):
+        raise SystemExit(f"输出目录含非 ASCII 字符，ANSYS 会静默失败：{out}\n"
+                         f"请改用纯 ASCII 目录；只留档不求解时加 --allow-non-ascii。")
     out.mkdir(parents=True, exist_ok=True)
     spec = res["spec"]
+    blocked = [f"{r['name']} 偏差 {r['dev_pct']:+.2f}%（硬阈值 ±{r['block_pct']:g}%）：{r['note']}"
+               for r in res["recon"] if r["level"] == "BLOCK"]
+    for c_ in (card.get("conflicts") or []):
+        if str(c_.get("severity", "BLOCK")).upper() != "BLOCK":
+            continue
+        blocked.append(f"{c_.get('item', '未命名冲突')}：{c_.get('why', '')}")
+    if blocked:
+        spec["blocked"] = blocked
     if args.with_creep:
         spec["initial_tension"]["dT"]["value"] = round(res["dT"] + args.with_creep, 4)
         spec["initial_tension"]["dT"]["source"] += f" + 初伸长 {args.with_creep:g} K"
@@ -472,6 +513,14 @@ def main(argv=None):
                   f"（{r['dev_pct']:+.2f}%）")
     for w in res["warn"]:
         print(f"  [待确认] {w}")
+    if blocked:
+        print(f"\nBLOCK {len(blocked)} 项 —— 图纸与本程序对不上，规格已生成但标为不可用：")
+        for b in blocked:
+            print(f"  × {b}")
+        print("  处理：回图纸核对读数（或修正参数卡里的 conflicts），改完重跑 derive_spec。")
+        print(f"\n规格：{out/'spec.json'}（含 blocked 字段）")
+        print(f"台账：{out/'derivation.md'}")
+        return 2
     print(f"\n规格：{out/'spec.json'}")
     print(f"台账：{out/'derivation.md'}")
     print("\n下一步：")

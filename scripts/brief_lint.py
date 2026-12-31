@@ -26,7 +26,7 @@ def main(argv=None):
     ap.add_argument("brief")
     args = ap.parse_args(argv)
 
-    text = Path(args.brief).read_text(encoding="utf-8")
+    text = Path(args.brief).read_text(encoding="utf-8-sig")
     problems, warns = [], []
 
     for name in SECTIONS:

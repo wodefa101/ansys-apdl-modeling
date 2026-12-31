@@ -77,7 +77,7 @@ def main(argv=None):
     if not mj.is_file() or not mac.is_file():
         print(f"ERROR: 需要 {mj.name} 与 {mac.name} 同时存在")
         return 1
-    model = json.loads(mj.read_text(encoding="utf-8"))
+    model = json.loads(mj.read_text(encoding="utf-8-sig"))
     nodes, elems, reals, mats = parse_mac(mac, parse_params(d / "params.mac"))
     bad = []
 

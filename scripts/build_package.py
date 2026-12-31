@@ -32,7 +32,7 @@ EXEC_KEEP = (0o755,)
 
 
 def read_meta():
-    text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    text = (ROOT / "SKILL.md").read_text(encoding="utf-8-sig")
     head = text.split("---")[1]
     name = re.search(r"^name:\s*(.+)$", head, re.M).group(1).strip()
     version = re.search(r"^\s*version:\s*(.+)$", head, re.M)
@@ -116,7 +116,7 @@ def verify(target: Path):
     if not manifest_path.is_file():
         print("ERROR: 先跑一次 build_package.py 生成 dist/manifest.json")
         return 1
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     if not target.is_dir():
         print(f"ERROR: 目录不存在 {target}")
         return 1

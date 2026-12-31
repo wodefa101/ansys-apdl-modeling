@@ -32,7 +32,11 @@ class SpecError(SystemExit):
 
 
 def load_structure(path):
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"structure.json 不是合法 JSON：{path} 第 {e.lineno} 行第 {e.colno} 列 —— {e.msg}\n"
+                         f"常见原因：记事本另存时带了 BOM（已兼容）、少逗号、用了中文引号。")
     st = dict(raw)
     st.setdefault("name", "frame_case")
     st.setdefault("materials", [{"id": "M1", "E": 2.1e11, "nu": 0.3, "rho": 7850.0, "alpha": 1.2e-5}])

@@ -46,6 +46,11 @@ def run(spec, spec_path=None):
     def add(level, item, detail):
         rows.append((level, item, detail))
 
+    # 上游 derive_spec 判定的图纸矛盾（反算呼高超阈值、卡片 conflicts）必须一路传到门 2，
+    # 否则"规格已标不可用"这件事在生成阶段就消失了。
+    for b in (spec.get("blocked") or []):
+        add("FAIL", "图纸/输入矛盾（derive_spec 判定）", str(b))
+
     _exact_L = None
     geo = spec.get("geometry", {})
     mat = spec.get("material", {})
@@ -355,7 +360,10 @@ def main(argv=None):
     ap.add_argument("--out", default=None, help="preflight_report.json 输出路径")
     args = ap.parse_args(argv)
 
-    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    try:
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"规格不是合法 JSON：{args.spec} 第 {e.lineno} 行第 {e.colno} 列 —— {e.msg}")
     rows = run(spec, args.spec)
     print(f"== model_check: {args.spec} ==")
     for level, item, detail in rows:

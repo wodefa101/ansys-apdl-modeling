@@ -90,7 +90,7 @@ def main(argv=None):
     params_p, spec_p, csv_p = case / "params.mac", case / "spec_used.json", case / "out_time.csv"
 
     # ---------- 0 缺件先报清楚：没跑就是没跑，不许"推定通过"
-    spec = json.loads(spec_p.read_text(encoding="utf-8")) if spec_p.is_file() else {}
+    spec = json.loads(spec_p.read_text(encoding="utf-8-sig")) if spec_p.is_file() else {}
     ana_type = (spec.get("analysis") or {}).get("type", "static")
     missing = [p.name for p in (params_p, spec_p, csv_p) if not p.is_file()]
     # 静力算例本来就没有时程，缺 out_time.csv 不算缺件
@@ -102,7 +102,7 @@ def main(argv=None):
                                  "门 4 只能按 job.out 的 ERR_W 判")
     has_jobout = (case / "job.out").is_file()
 
-    pm = parse_params(params_p.read_text(encoding="utf-8")) if params_p.is_file() else {}
+    pm = parse_params(params_p.read_text(encoding="utf-8-sig")) if params_p.is_file() else {}
     W_TOTAL = pm.get("W_TOTAL")
     W_CABLE = pm.get("W_CABLE")
 

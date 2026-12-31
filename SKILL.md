@@ -3,7 +3,7 @@ name: ansys-apdl-modeling
 description: 用 ANSYS APDL 建模并求解结构问题，从工程图/手绘/模型截图读信息也走这里。用户要给规格建索/导线/绝缘子/桁架/梁模型、写 .mac 命令流、做卸载或生死单元分析、导 CSV、排查不收敛与近零主元时使用。自带 derive_spec.py（导线参数卡+杆塔表→规格，自动判控制条件/解状态方程/出垂度）、gen_apdl.py（规格→成套可运行宏 + 证据台账）、spec2model.py（参数化规格→规范模型 model.json）、model_check.py（生成前自检 + preflight_report.json）、apdl_lint.py、run_ansys.py（写 run_manifest.json）、csv_selfcheck.py、check_results.py（门4/门5 机器判据 → accept.txt）、post_metrics.py（J_s/J_d/K_d/T_d/ζ）、crosscheck_l1l2.py（规范模型与宏对拍）、brief_lint.py；以及通用杆系/梁系链 frame_model.py（共用前端：节点-单元表/截面几何→A,I,J）、frame_solve.py（纯 stdlib 3D 直接刚度法，不装 ANSYS 也能先校核量级）、gen_frame.py（structure.json→BEAM188/LINK180 成套宏）。触发词：APDL、ANSYS 建模、命令流、看图建模、按图纸建模、结构图、导线力学特性表、临界档距、控制条件、LINK180/BEAM188/MASS21、SECTYPE、网格、子步、EKILL、生死单元、分段/继发卸载、绝缘子串摆角、*VWRITE、索/导线/绝缘子、脱冰/卸载仿真、桁架、刚架、支架、塔架、悬臂、简支梁、连续梁、门式刚架、杆系、梁系、节点坐标表。
 license: MIT
 metadata:
-  version: 2.6.0
+  version: 2.6.1
   scope: cable-and-frame-structures
 ---
 
@@ -48,7 +48,8 @@ python3 scripts/run_ansys.py run/case1/run.mac -np 4 -m 8192           # 5 真�
 | 索、导线、绝缘子串、覆冰、卸载/生死单元 | 索体系 | `gen_apdl.py` + `spec.json` | 五态证据台账、六道门、门 4/5 判据、瞬态卸载 |
 | 梁、杆、刚架、桁架、支架、塔架 | 通用杆系 | `gen_frame.py` + `structure.json` | 节点-单元表、BEAM188/LINK180、静力 + 独立刚度法校核 |
 
-通用链的三步：
+通用链的三步（`--ascii` 让宏只留 ASCII，旧版 ANSYS 编码敏感时用；输出目录含中文会在**生成阶段**就拒，
+确认只留档不求解才加 `--allow-non-ascii`）：
 
 ```bash
 python3 scripts/frame_solve.py structure.json --node 6          # 1 先算量级（不需要 ANSYS）：位移/反力/零刚度自由度诊断
@@ -60,6 +61,12 @@ python3 scripts/run_ansys.py run/f1/run.mac -np 4               # 3 真跑
 现成算例：`assets/structures/beam_simple.json`（简支梁）、`truss_triangle.json`（三角桁架）、`cantilever_y.json`（竖向悬臂柱）。
 **大模型的位置**：读图 → 填 `structure.json`（坐标/连接/截面/约束），"梁还是杆"只由 `kind` 一个字段定；
 图上没有的数一律不许补，缺了就写进问题清单。
+
+**命令里的 `python3` 在 Windows 上一般写成 `python` 或 `py -3`**（本仓库脚本本身与解释器名字无关）。
+
+**输入矛盾会一路阻断**：`derive_spec` 反算呼高与图面差 >5%、或参数卡 `conflicts` 标 `BLOCK` 时，
+会把结论写进 `spec.json` 的 `blocked` 字段并返回码 2；`model_check` 把它变成门 2 的 BLOCK；
+`gen_apdl --strict` 直接拒生成。解封要么回图纸重读，要么在卡片里写 `call_height_resolved`（一句话说明查证结论）。
 
 **每个输入量必须带五态之一**：`EXPLICIT`（明确，别名 `GIVEN`）/ `DERIVED`（算出，给推导式）/
 `INFERRED`（由图形关系推得）/ `ASSUMED`（经验取值，写清错了会怎样）/ `UNKNOWN`（读不出，必须问）。

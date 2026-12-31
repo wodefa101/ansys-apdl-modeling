@@ -12,6 +12,7 @@
 import argparse
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -23,8 +24,8 @@ PY = sys.executable
 RESULTS = []
 
 
-def run(cmd, cwd=None):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+def run(cmd, cwd=None, env=None):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
 
 
 def rec(cid, name, ok, detail, skipped=False):
@@ -183,12 +184,19 @@ def main():
     # R14 图纸 → 规格：导线参数卡必须推出与手算一致的 H/ΔT/垂度，且产物能过生成闸门
     out14 = work / "R14"
     out14.mkdir(parents=True, exist_ok=True)
-    card = ROOT / "assets" / "cards" / "liupanshui_n1n4.json"
+    # 本用例只验"推导数学对不对"，所以先把呼高矛盾显式解封（写 call_height_resolved）。
+    # 矛盾阻断本身由 R33 守：同一张卡原样跑必须 rc=2。
+    card = work / "card_r14.json"
+    _c = json.loads((ROOT / "assets" / "cards" / "liupanshui_n1n4.json").read_text(encoding="utf-8-sig"))
+    for _tw in _c["towers"]:
+        _tw.setdefault("call_height_resolved",
+                       "R14 用：本例只验推导数学，呼高以明细表为准（真值核对见 R33/待确认①）")
+    card.write_text(json.dumps(_c, ensure_ascii=False, indent=2), encoding="utf-8")
     r = run([PY, str(ROOT / "scripts" / "derive_spec.py"), str(card), "-o", str(out14)])
     if r.returncode != 0:
         rec("R14", "图纸 → 规格（控制条件/H/垂度）", False, f"derive_spec rc={r.returncode}: {r.stdout[-300:]}")
     else:
-        sp14 = json.loads((out14 / "spec.json").read_text(encoding="utf-8"))
+        sp14 = json.loads((out14 / "spec.json").read_text(encoding="utf-8-sig"))
         H = sp14["initial_tension"]["dT"]["value"] * sp14["material"]["E"]["value"] \
             * sp14["material"]["area"]["value"] * sp14["material"]["alpha"]["value"]
         sags = [v["value"] for v in sp14["geometry"]["sag"]]
@@ -436,30 +444,113 @@ def main():
         f"名称注入被拒={ok_a}；target 拼错被拒={ok_b}；未知字段被拒={ok_c}；未落盘宏={mac_ok}")
 
     # R23 执行状态真实性：exit 0 但没有日志/结果，不许标 COMPLETED
-    fake = work / "fake_solver"
-    fake.mkdir(parents=True, exist_ok=True)
-    sh = fake / "ansys999"
-    sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    sh.chmod(0o755)
-    fd = work / "fake_run"
-    fd.mkdir(parents=True, exist_ok=True)
-    (fd / "run.mac").write_text("! nothing\n", encoding="utf-8")
-    r23 = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(fd / "run.mac"), "--exe", str(sh)])
-    st23 = json.loads((fd / "run_manifest.json").read_text(encoding="utf-8"))["status"]
-    # 正例：写日志 + 新结果文件，应判 COMPLETED
-    good_sh = fake / "ansys998"
-    good_sh.write_text('#!/bin/sh\nfor a in "$@"; do case "$a" in *.mac) : ;; esac; done\n'
-                       'echo "*** ANSYS LOG ***" > run.out\nhead -1 run.mac > out_time.csv\n'
-                       'exit 0\n', encoding="utf-8")
-    good_sh.chmod(0o755)
-    gd = work / "good_run"
-    gd.mkdir(parents=True, exist_ok=True)
-    (gd / "run.mac").write_text("TIME_s,UY\n", encoding="utf-8")
-    r23g = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(gd / "run.mac"), "--exe", str(good_sh)])
-    st23g = json.loads((gd / "run_manifest.json").read_text(encoding="utf-8"))["status"]
-    rec("R23", "执行状态真实性（假求解器不许 COMPLETED）",
-        st23 == "FAILED" and r23.returncode == 1 and st23g == "COMPLETED" and r23g.returncode == 0,
-        f"无日志无结果→{st23}(rc={r23.returncode})；有日志有新结果→{st23g}(rc={r23g.returncode})")
+    # 假求解器是 #!/bin/sh 脚本，Windows 上根本执行不了（以前不守卫 → 整个回归在 Windows 崩掉，
+    # 官方基线永远拿不到）。非 POSIX 平台显式 SKIP，等价覆盖看 R30。
+    if os.name == "posix":
+        fake = work / "fake_solver"
+        fake.mkdir(parents=True, exist_ok=True)
+        sh = fake / "ansys999"
+        sh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        sh.chmod(0o755)
+        fd = work / "fake_run"
+        fd.mkdir(parents=True, exist_ok=True)
+        (fd / "run.mac").write_text("! nothing\n", encoding="utf-8")
+        r23 = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(fd / "run.mac"), "--exe", str(sh)])
+        st23 = json.loads((fd / "run_manifest.json").read_text(encoding="utf-8-sig"))["status"]
+        # 正例：写日志 + 新结果文件，应判 COMPLETED
+        good_sh = fake / "ansys998"
+        good_sh.write_text('#!/bin/sh\necho "*** ANSYS LOG ***" > run.out\n'
+                           'head -1 run.mac > out_time.csv\nexit 0\n', encoding="utf-8")
+        good_sh.chmod(0o755)
+        gd = work / "good_run"
+        gd.mkdir(parents=True, exist_ok=True)
+        (gd / "run.mac").write_text("TIME_s,UY\n", encoding="utf-8")
+        r23g = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(gd / "run.mac"), "--exe", str(good_sh)])
+        st23g = json.loads((gd / "run_manifest.json").read_text(encoding="utf-8-sig"))["status"]
+        rec("R23", "执行状态真实性（假求解器不许 COMPLETED）",
+            st23 == "FAILED" and r23.returncode == 1 and st23g == "COMPLETED" and r23g.returncode == 0,
+            f"无日志无结果→{st23}(rc={r23.returncode})；有日志有新结果→{st23g}(rc={r23g.returncode})")
+    else:
+        rec("R23", "执行状态真实性（假求解器不许 COMPLETED）", False,
+            "假求解器是 sh 脚本，Windows 跳过；由 R30 覆盖同一判定路径", skipped=True)
+
+    # R30 给错 exe：必须落 FAILED 清单，不许崩（Linux 的 Exec format error 与 Windows 的
+    # WinError 193 都是 OSError，走的同一条分支）
+    bad_exe = work / "not_an_exe"
+    bad_exe.write_bytes(b"\x00\x01\x02 not executable")
+    try:
+        bad_exe.chmod(0o755)
+    except OSError:
+        pass
+    d30 = work / "R30"
+    d30.mkdir(parents=True, exist_ok=True)
+    (d30 / "run.mac").write_text("! nothing\n", encoding="utf-8")
+    r30 = run([PY, str(ROOT / "scripts" / "run_ansys.py"), str(d30 / "run.mac"), "--exe", str(bad_exe)])
+    mf30 = d30 / "run_manifest.json"
+    st30 = json.loads(mf30.read_text(encoding="utf-8-sig"))["status"] if mf30.is_file() else "NO_MANIFEST"
+    ok30 = (r30.returncode == 1 and st30 == "FAILED" and "启动失败" in (r30.stdout + r30.stderr)
+            and "Traceback" not in (r30.stdout + r30.stderr))
+    rec("R30", "坏 exe：落 FAILED 清单且不打栈", ok30, f"status={st30}、rc={r30.returncode}")
+
+    # R31 记事本 UTF-8 BOM：必须照常读取，不许 traceback
+    src = (ROOT / "assets" / "specs" / "single_span_ice.json").read_text(encoding="utf-8-sig")
+    bom_spec = work / "bom_spec.json"
+    bom_spec.write_bytes(b"\xef\xbb\xbf" + src.encode("utf-8"))
+    r31 = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(bom_spec), "-o", str(work / "R31")])
+    ok31 = r31.returncode == 0 and (work / "R31" / "01_model.mac").is_file()
+    # 半角引号/少逗号这类坏 JSON 必须给友好提示，不许 traceback
+    broken = work / "broken.json"
+    broken.write_text('{"name": "x", }', encoding="utf-8")
+    r31b = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(broken), "-o", str(work / "R31b")])
+    ok31b = r31b.returncode != 0 and "Traceback" not in (r31b.stdout + r31b.stderr)
+    rec("R31", "UTF-8 BOM 可读 + 坏 JSON 友好报错", ok31 and ok31b,
+        f"BOM 生成成功={ok31}；坏 JSON 无栈={ok31b}")
+
+    # R32 非 ASCII 输出目录：必须在生成阶段就拒（以前只到 run_ansys 才算）
+    cn_dir = work / "中文目录"
+    r32 = run([PY, str(ROOT / "scripts" / "gen_apdl.py"),
+               str(ROOT / "assets" / "specs" / "single_span_ice.json"), "-o", str(cn_dir)])
+    r32b = run([PY, str(ROOT / "scripts" / "gen_frame.py"),
+                str(ROOT / "assets" / "structures" / "beam_simple.json"), "-o", str(cn_dir)])
+    wrote = cn_dir.is_dir() and any(cn_dir.glob("*.mac"))
+    ok32 = r32.returncode == 1 and r32b.returncode == 1 and not wrote
+    rec("R32", "非 ASCII 输出目录在生成阶段即拒", ok32,
+        f"gen_apdl rc={r32.returncode}、gen_frame rc={r32b.returncode}、未落盘={not wrote}")
+
+    # R33 输入矛盾阻断：反算呼高超 5% → derive rc=2 + blocked；门2 BLOCK；--strict 拒生成
+    r33 = run([PY, str(ROOT / "scripts" / "derive_spec.py"),
+               str(ROOT / "assets" / "cards" / "liupanshui_n1n4.json"), "-o", str(work / "R33")])
+    sp33 = work / "R33" / "spec.json"
+    blocked33 = json.loads(sp33.read_text(encoding="utf-8-sig")).get("blocked", []) if sp33.is_file() else []
+    mc33 = run([PY, str(ROOT / "scripts" / "model_check.py"), str(sp33)])
+    g33 = run([PY, str(ROOT / "scripts" / "gen_apdl.py"), str(sp33), "-o", str(work / "R33g"), "--strict"])
+    ok33 = (r33.returncode == 2 and len(blocked33) >= 2 and mc33.returncode == 1
+            and g33.returncode == 1 and not (work / "R33g" / "01_model.mac").is_file())
+    # R34 未装 jsonschema 时不许静默跳过：要走内置最小校验并把"未用 jsonschema"写进 model.json
+    shadow = work / "no_jsonschema"
+    shadow.mkdir(parents=True, exist_ok=True)
+    (shadow / "jsonschema.py").write_text('raise ImportError("blocked by R34")\n', encoding="utf-8")
+    env34 = dict(os.environ, PYTHONPATH=str(shadow))
+    d34 = work / "R34"
+    r34 = run([PY, str(ROOT / "scripts" / "spec2model.py"),
+               str(ROOT / "assets" / "specs" / "single_span_ice.json"),
+               "-o", str(d34), "--validate"], env=env34)
+    md34 = json.loads((d34 / "model.json").read_text(encoding="utf-8-sig")) if (d34 / "model.json").is_file() else {}
+    tag34 = str(md34.get("_validated_by", ""))
+    # 负例：把一条单元的节点改成不存在的 id，内置校验必须报出来
+    probe = ("import sys,json;sys.path.insert(0,r'%s/scripts');import spec2model as m;"
+             "sch=json.load(open(r'%s/schemas/model_spec.schema.json'));"
+             "mo=json.load(open(r'%s/model.json'));mo['members'][0]['n2']=999999;"
+             "print(len(m.mini_validate(mo,sch)))" % (ROOT, ROOT, d34))
+    r34b = run([PY, "-c", probe], env=env34)
+    neg34 = r34b.returncode == 0 and int((r34b.stdout.strip().splitlines() or ["0"])[-1]) >= 1
+    ok34 = r34.returncode == 0 and "mini_validate" in tag34 and "jsonschema）" not in tag34 and neg34
+    rec("R34", "无 jsonschema 时走内置最小校验且不谎报", ok34,
+        f"rc={r34.returncode}、_validated_by={tag34[:28] or '缺失'}、负例被抓={neg34}")
+
+    rec("R33", "输入矛盾（反算呼高超阈值）一路阻断", ok33,
+        f"derive rc={r33.returncode}、blocked {len(blocked33)} 项、门2 rc={mc33.returncode}、"
+        f"gen --strict rc={g33.returncode}")
 
     # R24 CSV 自检：空数据/Inf 必须报错
     e24 = work / "empty.csv"

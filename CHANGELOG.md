@@ -1,3 +1,46 @@
+## 2.6.1 — 2026-12-31
+
+第二轮外部审查（真跑 + 读源码）的处置。审查确认的"ANSYS 实际验证层为空、Windows 回归崩、
+输入矛盾不阻断"三类问题全部按建议顺序处理，第 1 类（真 MAPDL）只能由有 ANSYS 的机器完成，
+其余都改完并有回归守着。
+
+**Windows 三件套（审查第 2 条）**
+- `run_ansys.py` 只接 `TimeoutExpired`、不接 `OSError`：给错 exe 时 Python 直接打栈退出，
+  一份 `run_manifest.json` 都不写——看起来像"跑过了"。现在捕获 `OSError`，记 `FAILED` 并把
+  `WinError/errno`、exe 路径、常见原因写进清单。Linux 的 `Exec format error` 与 Windows 的
+  `WinError 193` 是同一条分支，回归 **R30** 用一个垃圾二进制复现并守住。
+- 回归 **R23** 的假求解器是 `#!/bin/sh` 脚本，Windows 上无法执行 → 整个回归崩掉，官方基线在 Windows
+  永远拿不到。现在非 POSIX 平台显式 SKIP（判定路径由 R30 覆盖）。
+- 所有 JSON/文本读取改 `utf-8-sig`（记事本另存 UTF-8 带 BOM 不再 traceback，回归 **R31**），
+  JSON 语法错误给"第几行第几列 + 常见原因"，不再抛 Python 栈。
+
+**输入矛盾提级（审查第 3 条）**
+- `derive_spec` 反算呼高与图面差 >5%（`assets/cards/liupanshui_n1n4.json` 实测 N2 −8.60%、N3 −6.47%）
+  由 `INFO` 提为 `BLOCK`；参数卡 `conflicts` 里 `severity: BLOCK` 的条目同样计入。
+  结论写进 `spec.json` 的 `blocked` 字段，**返回码 2**。
+- `model_check` 读 `blocked` → 门 2 出 `BLOCK`（退出码 1）；`gen_apdl --strict` 见 `blocked` 直接拒生成。
+  三处联动，回归 **R33** 守着（derive rc=2 → 门2 rc=1 → gen rc=1、不落盘）。
+- 解封路径是有意设计的：卡片里写 `call_height_resolved`（一句话说明查证结论）才降级为 WARN。
+  只把 `call_height_confirmed` 置 true 不算——那个旗子只表示"我用了这个值"，不表示"我查过它为什么对不上"。
+- 生成阶段的 ASCII 目录门禁（审查第 5 条顺带）：`gen_apdl`/`gen_frame`/`derive_spec` 输出目录含非 ASCII
+  直接拒（`--allow-non-ascii` 可显式放行），不再等到 `run_ansys` 才拦。回归 **R32**。
+
+**中等缺陷**
+- `--validate` 在没装 `jsonschema` 时只打一行提示就 rc=0，门 3 却写"schema 通过"：现在退回内置
+  `mini_validate`（必填键/类型/枚举/节点引用），**明确打印"未用 jsonschema"**并把 `_validated_by`
+  写进 `model.json`；负例（单元引用不存在的节点）会被抓。回归 **R34**。
+- 新增 `--ascii`（`gen_apdl`/`gen_frame`）：丢弃宏里的中文注释、数据行一字不动，
+  一键消掉 lint 的编码 WARN（实测 6 个宏非 ASCII 行数为 0，lint 由 1 WARN 变 0 WARN 0 ERROR）。
+- 文档补 Windows 写法：`python3` → `python` / `py -3`。
+
+**没做（如实）**
+- **真 MAPDL 端到端仍为空**（R09 SKIP）：本机无 ANSYS。`references/general-structures.md` 新增
+  "真 MAPDL 冒烟"一节，给出三个算例的期望值与判据，装好 ANSYS 后照抄即可补上这一层。
+- L1/L3 双源（`gen_apdl` 直接读 spec、`model.json` 是旁路）未改，仍是 `crosscheck_l1l2` 事后对拍。
+- `apdl_lint`/`brief_lint` 仍只是文本规则；`frame_solve` 仍不含剪切变形与几何非线性。
+
+基线：`FAIL 0 / PASS 30 / SKIP 1`。
+
 ## 2.6.0 — 2026-12-31
 
 从"索体系专项"扩成**两条生成链**：索/导线/卸载仍走 `gen_apdl.py`（未改动），梁/杆/刚架/桁架走新的
