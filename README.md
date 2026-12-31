@@ -1,15 +1,30 @@
 # ansys-apdl-modeling
 
-> v2.5.1 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
+> v2.6.0 · MIT · Agent Skills 规范（`SKILL.md` + 按需加载的 `references/` + 可执行 `scripts/`）
 > 变更见 `CHANGELOG.md`；安装见 `INSTALL.md`；打包 `python3 scripts/build_package.py`
 
-一个给 AI Agent 用的 ANSYS APDL 建模 Skill（索体系，平面或空间折线线路）：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
+一个给 AI Agent 用的 ANSYS APDL 建模 Skill：**取证 → 规格 → 生成 → 静力 → 动力 → 交付**，六道门，每道门都有可执行的检查脚本。
+
+两条生成链：**索体系**（导线、绝缘子串、覆冰集中质量、分段/继发卸载，含平面与空间折线线路）与**通用杆系**（梁、刚架、桁架、支架、塔架）。
 
 重点不在"会写 APDL"，而在**不让猜测混进模型**：图上读到的、算出来的、由图形推得的、经验假设的、读不出的，五类信息分开管理并逐条落台账；读不出的字段会被生成器直接拒绝，而不是给个默认值硬上。
 
 ## 它解决什么
 
 手写 APDL 命令流的常见事故是"能跑通、结果错"：截面积被静默取默认值、`EKILL` 后质量没减、`OUTRES` 默认只存最后一步、初张力与几何垂度不自洽、多跨垂度比违反连续索条件。这些都不报错。本 skill 把这些判据做成脚本，在生成前、求解后各卡一遍。
+
+## 通用杆系（2.6.0 新增）
+
+梁、杆、刚架、桁架用节点-单元表驱动，不必先判定“这算桁架还是刚架”，那是 `kind` 一个字段的事：
+
+```bash
+python3 scripts/frame_solve.py assets/structures/beam_simple.json --node 6      # 独立刚度法先算量级
+python3 scripts/gen_frame.py assets/structures/beam_simple.json -o run/f1 --check
+python3 scripts/run_ansys.py run/f1/run.mac -np 4
+```
+
+字段、截面与 `SECDATA` 的对应、算例与能力边界见 `references/general-structures.md`。
+现成算例：`beam_simple.json`（简支梁）、`truss_triangle.json`（三角桁架）、`cantilever_y.json`（竖向悬臂柱）。
 
 ## 快速开始
 

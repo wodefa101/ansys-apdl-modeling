@@ -521,10 +521,70 @@ def main():
         f"切 static 删 03_transient={ok_clean}；列筛选后 *VWRITE 3 列={bool(ok_fld)}；"
         f"未知列被拒={ok_unknown}")
 
-    rec("R01", "梁（BEAM188）", False, "本仓库生成器只支持索体系", skipped=True)
-    rec("R02", "空间桁架", False, "本仓库生成器只支持索体系", skipped=True)
-    rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)
+    # R27 通用梁：简支梁挠度对解析解 5qL^4/(384EI)；gen_frame 产物必须过 lint
+    S = ROOT / "scripts"
+    A = ROOT / "assets" / "structures"
+    r27 = run([PY, str(S / "frame_solve.py"), str(A / "beam_simple.json"),
+               "--json", str(work / "beam_ref.json")])
+    beam_ok, beam_d = False, (r27.stderr or r27.stdout)[-200:]
+    if r27.returncode == 0:
+        ref = json.loads((work / "beam_ref.json").read_text(encoding="utf-8"))
+        th = 5 * 10000.0 * 6 ** 4 / (384 * 2.1e11 * (0.2 * 0.4 ** 3 / 12))
+        beam_ok = abs(ref["u_max"] - th) / th < 0.01
+        beam_d = f"{ref['u_max'] * 1e3:.4f} mm vs 理论 {th * 1e3:.4f} mm"
+    g27 = run([PY, str(S / "gen_frame.py"), str(A / "beam_simple.json"),
+               "-o", str(work / "R27"), "--check"])
+    t27 = (work / "R27" / "01_model.mac").read_text(encoding="utf-8") if g27.returncode == 0 else ""
+    ok27 = g27.returncode == 0 and "ET,1,BEAM188" in t27 and "SECDATA,0.2,0.4" in t27
+    rec("R27", "通用梁：挠度对解析解 + 建模产物", beam_ok and ok27, f"{beam_d}；GEN+LINT={ok27}")
 
+    # R28 通用桁架：合位移对 P*Σ(n^2L)/(EA)；LINK180 + SECDATA(A)
+    r28 = run([PY, str(S / "frame_solve.py"), str(A / "truss_triangle.json"),
+               "--json", str(work / "truss_ref.json")])
+    tr_ok, tr_d = False, (r28.stderr or r28.stdout)[-200:]
+    if r28.returncode == 0:
+        ref = json.loads((work / "truss_ref.json").read_text(encoding="utf-8"))
+        Ld = (2.0 ** 2 + 3.0 ** 2) ** 0.5           # 斜杆长 sqrt(13)=3.6056 m（半跨2、高3）
+        sin_t = 3.0 / Ld                            # 0.8321
+        n_d = 1.0 / (2.0 * sin_t)                    # 斜杆轴力系数 0.6009
+        n_b = n_d * (2.0 / Ld)                       # 下弦（压）系数 0.3333
+        sig = 2 * n_d ** 2 * Ld + n_b ** 2 * 4.0
+        th = 20000.0 * sig / (2.1e11 * 1.0e-3)
+        # 单位荷载法给的是**竖向**位移，取顶点 UY 比，不比合位移（合位移含水平分量）
+        apex = next(n for n in ref["nodes"] if n["id"] == 3)
+        uy = abs(apex["U"][1])
+        tr_ok = abs(uy - th) / th < 0.01
+        tr_d = (f"顶点 UY {uy * 1e3:.4f} mm vs 理论 {th * 1e3:.4f} mm"
+                f"（合位移 {ref['u_max'] * 1e3:.4f} mm 含水平分量）")
+    g28 = run([PY, str(S / "gen_frame.py"), str(A / "truss_triangle.json"),
+               "-o", str(work / "R28"), "--check"])
+    t28 = (work / "R28" / "01_model.mac").read_text(encoding="utf-8") if g28.returncode == 0 else ""
+    ok28 = g28.returncode == 0 and "ET,1,LINK180" in t28 and "SECTYPE,1,LINK" in t28
+    rec("R28", "通用桁架：位移对解析解 + LINK180 建模", tr_ok and ok28, f"{tr_d}；GEN+LINT={ok28}")
+
+    # R29 竖向杆件坐标变换（ex 不沿全局 X）+ 无约束必须被两条链都拒
+    r29 = run([PY, str(S / "frame_solve.py"), str(A / "cantilever_y.json"),
+               "--json", str(work / "cant_ref.json")])
+    c_ok, c_d = False, (r29.stderr or r29.stdout)[-200:]
+    if r29.returncode == 0:
+        import math as _m
+        ref = json.loads((work / "cant_ref.json").read_text(encoding="utf-8"))
+        I = _m.pi * (0.06 ** 4 - 0.05 ** 4) / 4
+        th = 5000.0 * 3.0 ** 3 / (3 * 2.1e11 * I)
+        c_ok = abs(ref["u_max"] - th) / th < 0.01
+        c_d = f"竖杆悬臂 {ref['u_max'] * 1e3:.3f} mm vs 理论 {th * 1e3:.3f} mm"
+    bad = json.loads((A / "beam_simple.json").read_text(encoding="utf-8"))
+    for n in bad["nodes"]:
+        n["fix"] = []
+    fb = work / "no_fix.json"
+    fb.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+    rb = run([PY, str(S / "frame_solve.py"), str(fb)])
+    rg = run([PY, str(S / "gen_frame.py"), str(fb), "-o", str(work / "R29b")])
+    rej = rb.returncode != 0 and rg.returncode != 0
+    rec("R29", "竖杆坐标变换 + 无约束必拒", c_ok and rej,
+        f"{c_d}；无约束被拒 solve={rb.returncode != 0} gen={rg.returncode != 0}")
+
+    rec("R09", "真 ANSYS 求解冒烟", False, "需 MAPDL 环境，在 Windows 侧执行", skipped=True)
     w = max(len(r[1]) for r in RESULTS)
     print("\n回归结果")
     for cid, name, st, detail in RESULTS:

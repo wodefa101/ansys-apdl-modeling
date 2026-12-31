@@ -1,3 +1,35 @@
+## 2.6.0 — 2026-12-31
+
+从"索体系专项"扩成**两条生成链**：索/导线/卸载仍走 `gen_apdl.py`（未改动），梁/杆/刚架/桁架走新的
+`structure.json` + `gen_frame.py`。目的不是把所有结构硬塞进一个生成器，而是让"从图上读出来的东西"
+有一个能直接落地的公共形式：**节点坐标 + 连接关系 + 截面 + 约束 + 荷载**。
+
+- **`frame_model.py`（新）**：通用链共用前端。`sec_props()` 把 `rect/ctube/csolid/asec/link`
+  换算成 `A/Iy/Iz/J` 并同时产出 `SECDATA` 值串；`elem_axes()` 定局部坐标系（ex = i→j，ey 取全局 Y 投影，
+  竖杆退化为全局 X）；`consistent_loads()` 把沿全局轴的杆件均布荷载折成一致节点荷载（含 ±wL²/12 端弯矩，
+  不是简单对半分）。截面到 `SECDATA` 的顺序逐条抄 R12 手册（RECT/CTUBE/CSOLID/ASEC 见 PDF 1481–1484，
+  `SECTYPE` 见 PDF 1515），APDL 与独立求解器共用这一个函数，不存在"宏里一套、验算另一套"。
+- **`frame_solve.py`（新）**：纯 stdlib 的 3D 直接刚度法（Euler-Bernoulli 梁 + 轴向杆，truss 的转动自由度用
+  1e-6·EA/L 正则化）。不装 ANSYS 就能先看位移/反力量级，并直接报"哪个节点的哪个自由度没有刚度"——
+  平面模型漏 `UZ` 这类机构事故，比 ANSYS 的近零主元好读得多。
+- **`gen_frame.py`（新）**：`structure.json` → `params/01_model/02_static/04_post/run.mac`。
+  `kind: beam` 出 BEAM188 + `SECTYPE,<n>,BEAM,<subtype>`；`kind: truss` 出 LINK180 + `SECTYPE,<n>,LINK`。
+  逐单元显式给 `TYPE/SECNUM/MAT`，不靠活动属性继承；静力宏自带 ΣRF_Y 对 `W_TOTAL`（ΣρAL·g）的差率出参。
+- **三族解析解校核（新增回归 R27/R28/R29）**：简支梁 0.7533 mm vs `5qL⁴/(384EI)`=0.7533 mm；
+  三角桁架顶点 UY 0.2903 mm vs `P·Σ(n²L)/(EA)`=0.2903 mm；竖向悬臂柱 40.661 mm vs `PL³/(3EI)`=40.661 mm
+  （第三条专门验证"杆件不沿全局 X"的坐标变换分支）。无约束模型两条链都必拒。基线 `FAIL 0 / PASS 25 / SKIP 1`。
+- 新文档 `references/general-structures.md`：字段表、截面↔`SECDATA` 对照、算例、大模型分工、**能力边界**。
+- `SKILL.md` 新增"两条生成链"路由表与通用链三步；`何时用` 里原来的"桁架/刚架只用一半"改为"走通用链"；
+  版本 2.6.0，`scope` 改为 `cable-and-frame-structures`。
+- 开发中抓到并修掉两个真 bug：① 刚度矩阵组装一度写成 `Tᵀ·(T·kl)`，因 T 正交而退化成 `kl`，等于完全没转坐标系
+  （只用轴对齐算例测不出来，R29 的竖杆算例就是为它加的）；② 简支梁示例误把节点 1 的 `ROTZ` 也约束了，
+  变成一端固结，挠度算出 0.3124 mm 而非 0.753 mm。
+
+**未做（如实记录）**：通用链只有静力，无模态/屈曲/时程；荷载只有节点集中力、沿全局轴的杆件均布荷载、自重；
+`structure.json` 还没有五态证据台账（这是它与 `spec.json` 的主要差距，证据目前靠任务书）；
+BEAM188 的 KEYOPT 全用默认值、未逐条核 Element Reference；`frame_solve` 不含剪切变形与几何非线性，
+深梁以 ANSYS 结果为准；通用链仍未在真 MAPDL 上端到端跑过。
+
 ## 2.5.1 — 2026-12-31
 
 把 2.5.0 里"仍未修"的两个低危项补上，其余未修项不变。

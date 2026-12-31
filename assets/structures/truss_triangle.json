@@ -1,0 +1,88 @@
+{
+  "name": "truss_triangle",
+  "note": "4 m 跨三角桁架（边长 4/3.606/3.606 m），下弦两端铰接、顶点 UZ 约束（平面外）；顶点竖载 20 kN；理论 Δ=P·Σ(n²L)/(EA)=0.248 mm",
+  "materials": [
+    {
+      "id": "M1",
+      "E": 210000000000.0,
+      "nu": 0.3,
+      "rho": 7850.0,
+      "alpha": 1.2e-05
+    }
+  ],
+  "sections": [
+    {
+      "id": "S1",
+      "kind": "link",
+      "area": 0.001,
+      "material": "M1"
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "fix": [
+        "UX",
+        "UY",
+        "UZ"
+      ]
+    },
+    {
+      "id": 2,
+      "x": 4.0,
+      "y": 0.0,
+      "z": 0.0,
+      "fix": [
+        "UY",
+        "UZ"
+      ]
+    },
+    {
+      "id": 3,
+      "x": 2.0,
+      "y": 3.0,
+      "z": 0.0,
+      "fix": [
+        "UZ"
+      ]
+    }
+  ],
+  "members": [
+    {
+      "id": 1,
+      "i": 1,
+      "j": 2,
+      "kind": "truss",
+      "section": "S1"
+    },
+    {
+      "id": 2,
+      "i": 1,
+      "j": 3,
+      "kind": "truss",
+      "section": "S1"
+    },
+    {
+      "id": 3,
+      "i": 2,
+      "j": 3,
+      "kind": "truss",
+      "section": "S1"
+    }
+  ],
+  "loads": [
+    {
+      "node": 3,
+      "FX": 0.0,
+      "FY": -20000.0,
+      "FZ": 0.0
+    }
+  ],
+  "gravity": false,
+  "analysis": {
+    "type": "static"
+  }
+}
